@@ -11,7 +11,7 @@ const CONTRACTS_DIR = resolve(SCRIPT_DIR, 'contracts')
 const CANDIDATES_PATH = resolve(CONTRACTS_DIR, 'candidates.json')
 const CORES_PATH = resolve(CONTRACTS_DIR, 'cores.json')
 const OUTPUT_PATH = resolve(PROJECT_ROOT, 'src/data/arcade-title-catalog.js')
-const EXPECTED_CANDIDATES_SHA256 = '3046a5653210d3b15757db3cecc16a77b79cc2374ebf2aedfa12217e271a3042'
+const EXPECTED_CANDIDATES_SHA256 = 'a341ea019f80c2239bf99a0f033f8cd9f1826477b918abc6653ecfcb2f5c7575'
 
 // The DAT has stable English identities but no reliable Chinese-name field.
 // This source-controlled table provides the reviewed domestic/common base name.

@@ -14,7 +14,7 @@ import {
 const PROJECT_ROOT = resolve(import.meta.dirname, '..')
 const CANDIDATES_PATH = resolve(PROJECT_ROOT, 'tools/arcade-import/contracts/candidates.json')
 const CORES_PATH = resolve(PROJECT_ROOT, 'tools/arcade-import/contracts/cores.json')
-const EXPECTED_CANDIDATES_SHA256 = '3046a5653210d3b15757db3cecc16a77b79cc2374ebf2aedfa12217e271a3042'
+const EXPECTED_CANDIDATES_SHA256 = 'a341ea019f80c2239bf99a0f033f8cd9f1826477b918abc6653ecfcb2f5c7575'
 const EXPECTED_CATALOG_SHA256 = 'fc98a6b8b49de540698b8a907be1bcb6d8e65c2430f599752ee96d8e41e4d856'
 
 function readJson(path) {

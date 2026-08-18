@@ -21,7 +21,7 @@ export const W165_LEDGER_EXPECTATIONS = Object.freeze({
   candidateRows: 656,
   runtimeCoreScopedContracts: 655,
   globalRawPayloadIdentities: 654,
-  archiveLayouts: Object.freeze({ standalone: 558, split: 98 }),
+  archiveLayouts: Object.freeze({ standalone: 357, split: 299 }),
   thumbnailMatchKinds: Object.freeze({ exact: 455, alias: 8, parent: 53, source_reference: 140 }),
   coreCount: 5,
 })

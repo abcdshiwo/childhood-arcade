@@ -76,7 +76,7 @@ test('frozen arcade candidates preserve the exact audited ledger invariants', as
     parent: 53,
     'source-reference': 140,
   })
-  assert.equal(manifest.rows.filter((row) => row.archiveLayout === 'split').length, 98)
+  assert.equal(manifest.rows.filter((row) => row.archiveLayout === 'split').length, 299)
 
   for (const row of manifest.rows) {
     assert.match(row.id, /^(fbneo|mame2003_plus|fbalpha2012):[a-z0-9_]+$/)
@@ -95,6 +95,35 @@ test('frozen arcade candidates preserve the exact audited ledger invariants', as
     } else {
       assert.equal(row.runtimeParentSetName, null, row.id)
     }
+  }
+})
+
+test('FBA2012 DAT clones mount every available same-core parent archive', async () => {
+  const manifest = await readJson('candidates.json')
+  const byCoreSet = new Map(
+    manifest.rows.map((row) => [`${row.coreArtifactId}\0${row.setName}`, row]),
+  )
+  const clones = manifest.rows.filter((row) =>
+    row.source === 'fbalpha2012' && row.datParentSetName,
+  )
+  const resolved = clones.filter((row) =>
+    byCoreSet.has(`${row.coreArtifactId}\0${row.datParentSetName}`),
+  )
+  const unresolved = clones.filter((row) =>
+    !byCoreSet.has(`${row.coreArtifactId}\0${row.datParentSetName}`),
+  )
+
+  assert.equal(clones.length, 238)
+  assert.equal(resolved.length, 201)
+  assert.equal(unresolved.length, 37)
+
+  for (const row of resolved) {
+    assert.equal(row.archiveLayout, 'split', row.id)
+    assert.equal(row.runtimeParentSetName, row.datParentSetName, row.id)
+  }
+  for (const row of unresolved) {
+    assert.equal(row.archiveLayout, 'standalone', row.id)
+    assert.equal(row.runtimeParentSetName, null, row.id)
   }
 })
 

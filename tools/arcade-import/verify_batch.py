@@ -364,8 +364,8 @@ def verify_batch(*, manifest_path: Path, contracts_dir: Path, batch_root: Path, 
     if production_contract:
         if computed["runtimeCoreScopedContracts"] != 655 or computed["globalRawPayloadIdentities"] != 654:
             raise ValueError("production identity totals must be 656/655/654")
-        if computed["archiveLayouts"] != {"split": 98, "standalone": 558}:
-            raise ValueError("production archive-layout totals must be split=98 and standalone=558")
+        if computed["archiveLayouts"] != {"split": 299, "standalone": 357}:
+            raise ValueError("production archive-layout totals must be split=299 and standalone=357")
         expected_thumbnails = {"alias": 8, "exact": 455, "parent": 53, "source_reference": 140}
         if computed["thumbnailMatchKinds"] != expected_thumbnails:
             raise ValueError("production thumbnail totals must be 455+8+53+140")
