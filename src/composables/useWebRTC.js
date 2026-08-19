@@ -362,10 +362,14 @@ export function useWebRTC({
     const entry = getOrCreate(peerId, { initiatorStream: stream })
     const { pc } = entry
     const offer = await pc.createOffer()
-    if (!isCurrentEntry(entry)) return
+    if (!isCurrentEntry(entry)) return false
     await pc.setLocalDescription(offer)
-    if (!isCurrentEntry(entry)) return
-    return signal.sendOffer(peerId, offer) !== false
+    if (!isCurrentEntry(entry)) return false
+    if (signal.sendOffer(peerId, offer) === false) {
+      closePeer(peerId)
+      return false
+    }
+    return true
   }
 
   async function handleOffer(fromPeerId, sdp) {

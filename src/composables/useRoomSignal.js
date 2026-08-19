@@ -73,9 +73,9 @@ export function useRoomSignal({ code, password = '' }) {
     if (!text) return
     send({ type: 'chat', text: String(text).slice(0, 500) })
   }
-  function sendOffer(toPeerId, sdp) { send({ type: 'offer', to: toPeerId, sdp }) }
-  function sendAnswer(toPeerId, sdp) { send({ type: 'answer', to: toPeerId, sdp }) }
-  function sendIce(toPeerId, candidate) { send({ type: 'ice', to: toPeerId, candidate }) }
+  function sendOffer(toPeerId, sdp) { return send({ type: 'offer', to: toPeerId, sdp }) }
+  function sendAnswer(toPeerId, sdp) { return send({ type: 'answer', to: toPeerId, sdp }) }
+  function sendIce(toPeerId, candidate) { return send({ type: 'ice', to: toPeerId, candidate }) }
 
   return {
     connected,

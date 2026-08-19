@@ -884,8 +884,8 @@ async function hostInviteGuest(peerId) {
   }
 
   try {
-    await rtc.startCall(peerId, stream)
-    return true
+    const started = await rtc.startCall(peerId, stream)
+    return started !== false
   } catch (err) {
     console.warn('[host] WebRTC offer failed, retaining invite', err)
     return false

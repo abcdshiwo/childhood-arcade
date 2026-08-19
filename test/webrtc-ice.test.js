@@ -17,6 +17,7 @@ class FakeDataChannel {
 class FakePeerConnection {
   static instances = []
   static nextRemoteDescriptionGate = null
+  static nextOfferGate = null
 
   constructor(configuration) {
     this.configuration = configuration
@@ -25,7 +26,9 @@ class FakePeerConnection {
     this.channels = []
     this.closed = false
     this.remoteDescriptionGate = FakePeerConnection.nextRemoteDescriptionGate
+    this.offerGate = FakePeerConnection.nextOfferGate
     FakePeerConnection.nextRemoteDescriptionGate = null
+    FakePeerConnection.nextOfferGate = null
     FakePeerConnection.instances.push(this)
   }
 
@@ -38,6 +41,7 @@ class FakePeerConnection {
   }
 
   async createOffer() {
+    if (this.offerGate) await this.offerGate
     return { type: 'offer', sdp: 'offer' }
   }
 
@@ -81,6 +85,7 @@ function deferred() {
 beforeEach(() => {
   FakePeerConnection.instances.length = 0
   FakePeerConnection.nextRemoteDescriptionGate = null
+  FakePeerConnection.nextOfferGate = null
   globalThis.RTCPeerConnection = FakePeerConnection
   globalThis.RTCSessionDescription = class {
     constructor(description) { Object.assign(this, description) }
@@ -186,5 +191,19 @@ test('reports an undeliverable offer so the host can retain its invite', async (
   const started = await rtc.startCall('peer-1', stream)
 
   assert.equal(started, false)
+  assert.equal(FakePeerConnection.instances[0].closed, true)
   rtc.close()
+})
+
+test('reports a closed in-flight offer so a reconnect keeps the guest invite', async () => {
+  const rtc = useWebRTC({ signal: signalStub() })
+  const offerGate = deferred()
+  FakePeerConnection.nextOfferGate = offerGate.promise
+
+  const startPromise = rtc.startCall('peer-1', stream)
+  await Promise.resolve()
+  rtc.close()
+  offerGate.resolve()
+
+  assert.equal(await startPromise, false)
 })
