@@ -1,0 +1,70 @@
+import { createHmac } from 'node:crypto'
+
+const DEFAULT_TTL_SECONDS = 3600
+const MIN_TTL_SECONDS = 300
+const MAX_TTL_SECONDS = 86400
+
+export function readTurnConfig(env = process.env) {
+  const rawUrls = String(env.TURN_URLS ?? '').trim()
+  const sharedSecret = String(env.TURN_SHARED_SECRET ?? '').trim()
+
+  if (!rawUrls && !sharedSecret) return null
+  if (!rawUrls || !sharedSecret) {
+    throw new Error('TURN_URLS and TURN_SHARED_SECRET must be configured together')
+  }
+
+  const urls = rawUrls
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .map(parseTurnUrl)
+  if (urls.length === 0) throw new Error('TURN_URLS must contain at least one turn: or turns: URL')
+
+  const rawTtl = String(env.TURN_CREDENTIAL_TTL_SECONDS ?? '').trim()
+  const requestedTtl = rawTtl ? Number(rawTtl) : DEFAULT_TTL_SECONDS
+  if (!Number.isInteger(requestedTtl)) {
+    throw new Error('TURN_CREDENTIAL_TTL_SECONDS must be an integer')
+  }
+
+  return {
+    urls,
+    sharedSecret,
+    ttlSeconds: Math.min(MAX_TTL_SECONDS, Math.max(MIN_TTL_SECONDS, requestedTtl)),
+  }
+}
+
+export function issueTurnIceServers(config, { subject, nowMs = Date.now() } = {}) {
+  if (!config) return []
+  const expiresAt = Math.floor(nowMs / 1000) + config.ttlSeconds
+  const username = `${expiresAt}:${sanitizeSubject(subject)}`
+  const credential = createHmac('sha1', config.sharedSecret)
+    .update(username)
+    .digest('base64')
+
+  return [{
+    urls: [...config.urls],
+    username,
+    credential,
+  }]
+}
+
+function parseTurnUrl(value) {
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('TURN_URLS entries must be valid turn: or turns: URLs')
+  }
+  if (!['turn:', 'turns:'].includes(url.protocol) || !url.pathname) {
+    throw new Error('TURN_URLS entries must use the turn: or turns: scheme')
+  }
+  return url.href
+}
+
+function sanitizeSubject(subject) {
+  const sanitized = String(subject ?? '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+  return sanitized || 'anonymous'
+}

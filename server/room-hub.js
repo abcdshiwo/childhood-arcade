@@ -34,7 +34,7 @@ export function isHostOnline(code) {
   return false
 }
 
-export function addPeer(code, { user, ws }) {
+export function addPeer(code, { user, ws, iceServers = [] }) {
   const room = rooms.get(code)
   if (!room) return null
 
@@ -65,6 +65,7 @@ export function addPeer(code, { user, ws }) {
     isHost,
     peers: [...room.peers.values()].map(summary),
     chat: room.chatHistory.slice(-50),
+    iceServers: publicIceServers(iceServers),
   })
   // Broadcast arrival to everyone else
   for (const other of room.peers.values()) {
@@ -131,6 +132,15 @@ export function relay(code, fromPeerId, msg) {
     default:
       return
   }
+}
+
+function publicIceServers(iceServers) {
+  if (!Array.isArray(iceServers)) return []
+  return iceServers.map((server) => ({
+    urls: Array.isArray(server.urls) ? [...server.urls] : server.urls,
+    username: server.username,
+    credential: server.credential,
+  }))
 }
 
 function summary(peer) {

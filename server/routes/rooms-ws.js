@@ -6,10 +6,15 @@ import bcrypt from 'bcryptjs'
 import { db } from '../db/index.js'
 import { rooms, STATUS } from '../db/schema.js'
 import { currentUser } from '../middleware/auth.js'
+import { issueTurnIceServers, readTurnConfig } from '../services/turn-credentials.js'
 import { getSetting } from './settings.js'
 import * as hub from '../room-hub.js'
 
-export function installRoomsWebSocket(app, upgradeWebSocket) {
+export function installRoomsWebSocket(
+  app,
+  upgradeWebSocket,
+  { turnConfig = readTurnConfig() } = {},
+) {
   app.get(
     '/api/rooms/:code/ws',
     upgradeWebSocket(async (c) => {
@@ -51,8 +56,11 @@ export function installRoomsWebSocket(app, upgradeWebSocket) {
             ws.close()
             return
           }
+          const iceServers = issueTurnIceServers(turnConfig, {
+            subject: `room-${code}-${user?.id ?? 'guest'}`,
+          })
           hub.ensureRoom(code, row)
-          peer = hub.addPeer(code, { user, ws })
+          peer = hub.addPeer(code, { user, ws, iceServers })
         },
         onMessage(evt, ws) {
           if (!peer) return
