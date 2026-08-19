@@ -224,6 +224,10 @@ const signalMe = ref(null)
 const signalPeers = reactive({})
 const signalChat = ref([])
 const roomInfo = ref(null)
+const pendingGuestIds = new Set()
+const MAX_PENDING_GUESTS = 256
+let drainingGuestInvites = false
+let pendingInviteRetryTimer = null
 const isHostMode = computed(() => isRoomMode && !!signalMe.value?.isHost)
 const isGuestMode = computed(() => isRoomMode && signalMe.value && !signalMe.value.isHost)
 const canGuestPlay = computed(() => roomInfo.value?.allowPlay !== false)
@@ -408,6 +412,20 @@ function onBooted() {
   booted.value = true
   loadingSlow.value = false
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }
+  drainPendingGuestInvites()
+}
+
+function schedulePendingGuestRetry() {
+  if (
+    pendingInviteRetryTimer
+    || pendingGuestIds.size === 0
+    || !booted.value
+    || !isHostMode.value
+  ) return
+  pendingInviteRetryTimer = setTimeout(() => {
+    pendingInviteRetryTimer = null
+    drainPendingGuestInvites()
+  }, 250)
 }
 function reloadPage() { window.location.reload() }
 const localizedRom = computed(() => {
@@ -742,6 +760,7 @@ function setupRoom() {
   })
 
   signal.on('welcome', (msg) => {
+    rtc.setIceServers?.(msg.iceServers)
     signalMe.value = { peerId: msg.peerId, isHost: msg.isHost }
     for (const p of (msg.peers || [])) signalPeers[p.id] = p
     if (msg.chat) signalChat.value.push(...msg.chat)
@@ -751,17 +770,22 @@ function setupRoom() {
     // each known guest so they get a fresh offer.
     if (msg.isHost) {
       for (const p of (msg.peers || [])) {
-        if (!p.isHost && p.id !== msg.peerId) hostInviteGuest(p.id)
+        if (!p.isHost && p.id !== msg.peerId) queueGuestInvite(p.id)
       }
     }
   })
   signal.on('peer-joined', (msg) => {
     signalPeers[msg.peer.id] = msg.peer
     if (signalMe.value?.isHost && msg.peer && !msg.peer.isHost) {
-      hostInviteGuest(msg.peer.id)
+      queueGuestInvite(msg.peer.id)
     }
   })
   signal.on('peer-left', (msg) => {
+    pendingGuestIds.delete(msg.peerId)
+    if (pendingGuestIds.size === 0 && pendingInviteRetryTimer) {
+      clearTimeout(pendingInviteRetryTimer)
+      pendingInviteRetryTimer = null
+    }
     delete signalPeers[msg.peerId]
     rtc?.closePeer(msg.peerId)
     controlsChannelOpen.value = false
@@ -796,6 +820,16 @@ function setupRoom() {
   signal.on('closed', () => {
     signalConnected.value = false
     controlsChannelOpen.value = false
+    pendingGuestIds.clear()
+    if (pendingInviteRetryTimer) {
+      clearTimeout(pendingInviteRetryTimer)
+      pendingInviteRetryTimer = null
+    }
+    rtc?.close()
+    remoteStreamPlaying.value = false
+    remoteStreamActive.value = false
+    if (remoteVideoRef.value) remoteVideoRef.value.srcObject = null
+    connectionStatus.value = '信令断开，正在重新连接…'
     clearGuestControlLocks()
     releaseMappedPulses('p2')
   })
@@ -804,30 +838,41 @@ function setupRoom() {
   watch(signal.connected, (v) => { signalConnected.value = v })
 }
 
+function queueGuestInvite(peerId) {
+  if (!peerId || pendingGuestIds.has(peerId)) return
+  if (pendingGuestIds.size >= MAX_PENDING_GUESTS) return
+  pendingGuestIds.add(peerId)
+  drainPendingGuestInvites()
+}
+
+async function drainPendingGuestInvites() {
+  if (drainingGuestInvites || !booted.value || !isHostMode.value) return
+  drainingGuestInvites = true
+  try {
+    for (const peerId of pendingGuestIds) {
+      if (await hostInviteGuest(peerId)) pendingGuestIds.delete(peerId)
+    }
+  } finally {
+    drainingGuestInvites = false
+    schedulePendingGuestRetry()
+  }
+}
+
 // -- Host: capture canvas + audio, start an RTCPeerConnection to the guest --
 async function hostInviteGuest(peerId) {
   await nextTick()
+  if (!booted.value || !isHostMode.value) return false
   const portal = portalRef.value
-  if (!portal) {
-    console.warn('[host] no portalRef, cannot invite', peerId)
-    return
-  }
+  const canvas = portal?.canvas
+  if (!canvas?.captureStream) return false
 
-  // Wait for the emulator canvas to exist + be producing frames.
-  // FBNeo + neogeo BIOS can take 15 s on a cold CDN fetch — budget 20 s.
-  let canvas = null
-  for (let i = 0; i < 134 && !canvas; i++) {
-    canvas = portal.canvas
-    if (canvas?.captureStream) break
-    canvas = null
-    await new Promise((r) => setTimeout(r, 150))
+  let stream
+  try {
+    stream = canvas.captureStream(60)
+  } catch (err) {
+    console.warn('[host] canvas capture failed, retaining invite', err)
+    return false
   }
-  if (!canvas) {
-    console.warn('[host] canvas still not ready after 20s, giving up on', peerId)
-    return
-  }
-
-  const stream = canvas.captureStream(60)
 
   try {
     const audioStream = portal.captureAudioStream?.()
@@ -838,7 +883,13 @@ async function hostInviteGuest(peerId) {
     console.warn('[host] audio capture failed, proceeding video-only', err)
   }
 
-  rtc.startCall(peerId, stream)
+  try {
+    await rtc.startCall(peerId, stream)
+    return true
+  } catch (err) {
+    console.warn('[host] WebRTC offer failed, retaining invite', err)
+    return false
+  }
 }
 
 // -- Host: convert guest-sent retropad button into the corresponding P2 key
@@ -878,6 +929,11 @@ watch(() => props.id, (now, prev) => {
   releaseMappedPulses()
   clearGuestControlLocks()
   controlsChannelOpen.value = false
+  pendingGuestIds.clear()
+  if (pendingInviteRetryTimer) {
+    clearTimeout(pendingInviteRetryTimer)
+    pendingInviteRetryTimer = null
+  }
   freezeBootMappings()
   romMeta.value = null
   siblings.value = []
@@ -911,6 +967,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', guestKeyHandler, true)
   document.removeEventListener('keyup', guestKeyHandler, true)
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }
+  if (pendingInviteRetryTimer) { clearTimeout(pendingInviteRetryTimer); pendingInviteRetryTimer = null }
   try { rtc?.close() } catch {}
   try { signal?.close() } catch {}
 })

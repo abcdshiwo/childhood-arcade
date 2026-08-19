@@ -8,12 +8,11 @@
 //        exposing the incoming stream via onRemoteStream and DC msgs via
 //        onDataMessage.
 
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-}
+const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+]
+const MAX_PENDING_ICE_CANDIDATES = 256
 
 const CONTROL_BUTTONS = new Set(['select', 'start'])
 const DEFAULT_CONTROL_ACK_TIMEOUT_MS = 250
@@ -51,6 +50,31 @@ function validControlId(id) {
     && /^[1-9]\d*$/.test(id.slice(separator + 1))
 }
 
+function normalizeTurnIceServers(servers) {
+  if (!Array.isArray(servers)) return []
+  const normalized = []
+  for (const server of servers) {
+    if (!server || typeof server !== 'object' || Array.isArray(server)) continue
+    const rawUrls = Array.isArray(server.urls) ? server.urls : [server.urls]
+    const urls = rawUrls.filter((url) => (
+      typeof url === 'string' && /^(?:turn|turns):[^\s]+$/i.test(url)
+    ))
+    if (
+      urls.length === 0
+      || typeof server.username !== 'string'
+      || !server.username
+      || typeof server.credential !== 'string'
+      || !server.credential
+    ) continue
+    normalized.push({
+      urls: Array.isArray(server.urls) ? urls : urls[0],
+      username: server.username,
+      credential: server.credential,
+    })
+  }
+  return normalized
+}
+
 export function useWebRTC({
   signal,
   onRemoteStream,
@@ -66,6 +90,47 @@ export function useWebRTC({
 
   // peerId → channel state and reliability bookkeeping for that peer.
   const peers = new Map()
+  const pendingIceCandidates = new Map()
+  let iceServers = [...DEFAULT_ICE_SERVERS]
+
+  function isCurrentEntry(entry) {
+    return !entry.closed && peers.get(entry.peerId) === entry
+  }
+
+  function setIceServers(servers) {
+    iceServers = [...DEFAULT_ICE_SERVERS, ...normalizeTurnIceServers(servers)]
+  }
+
+  function enqueueIceCandidate(peerId, candidate) {
+    let queue = pendingIceCandidates.get(peerId)
+    if (!queue) {
+      queue = []
+      pendingIceCandidates.set(peerId, queue)
+    }
+    if (queue.length < MAX_PENDING_ICE_CANDIDATES) queue.push(candidate)
+  }
+
+  function drainIceCandidates(entry) {
+    if (!isCurrentEntry(entry) || !entry.remoteDescriptionReady) return Promise.resolve()
+    if (entry.iceDrain) return entry.iceDrain
+
+    entry.iceDrain = (async () => {
+      const queue = pendingIceCandidates.get(entry.peerId)
+      while (isCurrentEntry(entry) && entry.remoteDescriptionReady && queue?.length) {
+        const candidate = queue.shift()
+        try {
+          await entry.pc.addIceCandidate(candidate)
+        } catch (err) {
+          console.warn('[webrtc] failed to add ICE candidate', err)
+          onStateChange?.('ice:error')
+        }
+      }
+      if (queue?.length === 0) pendingIceCandidates.delete(entry.peerId)
+    })().finally(() => {
+      entry.iceDrain = null
+    })
+    return entry.iceDrain
+  }
 
   function settleControl(entry, id, acknowledged) {
     const pending = entry.pendingControls.get(id)
@@ -121,7 +186,8 @@ export function useWebRTC({
 
   function handleControlMessage(entry, dc, message) {
     if (
-      entry.controlsDc !== dc
+      !isCurrentEntry(entry)
+      || entry.controlsDc !== dc
       || dc.readyState !== 'open'
       || !message
       || typeof message !== 'object'
@@ -148,8 +214,12 @@ export function useWebRTC({
   }
 
   function wireInputChannel(entry, dc) {
-    dc.onopen = () => onStateChange?.('dc:open')
+    dc.onopen = () => {
+      if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
+      onStateChange?.('dc:open')
+    }
     dc.onclose = () => {
+      if (!isCurrentEntry(entry)) return
       if (entry.inputDc === dc) {
         entry.inputDc = null
         settleAllControls(entry)
@@ -157,7 +227,7 @@ export function useWebRTC({
       onStateChange?.('dc:close')
     }
     dc.onmessage = (event) => {
-      if (entry.inputDc !== dc) return
+      if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
       const message = parsedMessage(event)
       if (message !== INVALID_MESSAGE) onDataMessage?.(message)
     }
@@ -165,11 +235,12 @@ export function useWebRTC({
 
   function wireControlsChannel(entry, dc) {
     dc.onopen = () => {
-      if (entry.controlsDc !== dc) return
+      if (!isCurrentEntry(entry) || entry.controlsDc !== dc) return
       resetControlSession(entry)
       onStateChange?.('controls:open')
     }
     dc.onclose = () => {
+      if (!isCurrentEntry(entry)) return
       if (entry.controlsDc === dc) {
         entry.controlsDc = null
         entry.controlEpoch = null
@@ -180,6 +251,7 @@ export function useWebRTC({
       onStateChange?.('controls:close')
     }
     dc.onmessage = (event) => {
+      if (!isCurrentEntry(entry)) return
       const message = parsedMessage(event)
       if (message !== INVALID_MESSAGE) handleControlMessage(entry, dc, message)
     }
@@ -217,7 +289,7 @@ export function useWebRTC({
     let entry = peers.get(peerId)
     if (entry) return entry
 
-    const pc = new RTCPeerConnection(ICE_CONFIG)
+    const pc = new RTCPeerConnection({ iceServers })
     entry = {
       peerId,
       pc,
@@ -227,16 +299,20 @@ export function useWebRTC({
       controlSequence: 0,
       pendingControls: new Map(),
       handledControlIds: new Set(),
+      remoteDescriptionReady: false,
+      iceDrain: null,
+      closed: false,
     }
     peers.set(peerId, entry)
 
     pc.onicecandidate = (ev) => {
-      if (ev.candidate) signal.sendIce(peerId, ev.candidate)
+      if (isCurrentEntry(entry) && ev.candidate) signal.sendIce(peerId, ev.candidate)
     }
     pc.ontrack = (ev) => {
-      onRemoteStream?.(ev.streams[0])
+      if (isCurrentEntry(entry)) onRemoteStream?.(ev.streams[0])
     }
     pc.onconnectionstatechange = () => {
+      if (!isCurrentEntry(entry)) return
       if (
         pc.connectionState === 'disconnected'
         || pc.connectionState === 'closed'
@@ -247,6 +323,7 @@ export function useWebRTC({
       onStateChange?.(pc.connectionState)
     }
     pc.oniceconnectionstatechange = () => {
+      if (!isCurrentEntry(entry)) return
       if (
         pc.iceConnectionState === 'disconnected'
         || pc.iceConnectionState === 'closed'
@@ -258,7 +335,10 @@ export function useWebRTC({
     }
     pc.ondatachannel = (ev) => {
       // Guest (non-initiator) receives the host's labeled channels here.
-      attachIncomingChannel(entry, ev.channel)
+      if (isCurrentEntry(entry)) attachIncomingChannel(entry, ev.channel)
+      else {
+        try { ev.channel?.close() } catch {}
+      }
     }
 
     if (initiatorStream) {
@@ -279,32 +359,46 @@ export function useWebRTC({
   }
 
   async function startCall(peerId, stream) {
-    const { pc } = getOrCreate(peerId, { initiatorStream: stream })
+    const entry = getOrCreate(peerId, { initiatorStream: stream })
+    const { pc } = entry
     const offer = await pc.createOffer()
+    if (!isCurrentEntry(entry)) return
     await pc.setLocalDescription(offer)
-    signal.sendOffer(peerId, offer)
+    if (!isCurrentEntry(entry)) return
+    return signal.sendOffer(peerId, offer) !== false
   }
 
   async function handleOffer(fromPeerId, sdp) {
-    const { pc } = getOrCreate(fromPeerId)
+    const entry = getOrCreate(fromPeerId)
+    const { pc } = entry
+    entry.remoteDescriptionReady = false
     await pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    if (!isCurrentEntry(entry)) return
+    entry.remoteDescriptionReady = true
+    await drainIceCandidates(entry)
+    if (!isCurrentEntry(entry)) return
     const answer = await pc.createAnswer()
+    if (!isCurrentEntry(entry)) return
     await pc.setLocalDescription(answer)
+    if (!isCurrentEntry(entry)) return
     signal.sendAnswer(fromPeerId, answer)
   }
 
   async function handleAnswer(fromPeerId, sdp) {
     const entry = peers.get(fromPeerId)
     if (!entry) return
+    entry.remoteDescriptionReady = false
     await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    if (!isCurrentEntry(entry)) return
+    entry.remoteDescriptionReady = true
+    await drainIceCandidates(entry)
   }
 
   async function handleIce(fromPeerId, candidate) {
+    enqueueIceCandidate(fromPeerId, candidate)
     const entry = peers.get(fromPeerId)
-    if (!entry) return
-    try { await entry.pc.addIceCandidate(candidate) } catch (err) {
-      // remote candidate may arrive before we've set remote description; swallow
-    }
+    if (!entry || !isCurrentEntry(entry) || !entry.remoteDescriptionReady) return
+    await drainIceCandidates(entry)
   }
 
   function sendData(msg) {
@@ -343,6 +437,8 @@ export function useWebRTC({
   }
 
   function closeEntry(entry) {
+    entry.closed = true
+    entry.remoteDescriptionReady = false
     settleAllControls(entry)
     try { entry.inputDc?.close() } catch {}
     try { entry.controlsDc?.close() } catch {}
@@ -357,9 +453,11 @@ export function useWebRTC({
   function close() {
     for (const entry of peers.values()) closeEntry(entry)
     peers.clear()
+    pendingIceCandidates.clear()
   }
 
   function closePeer(peerId) {
+    pendingIceCandidates.delete(peerId)
     const entry = peers.get(peerId)
     if (!entry) return
     closeEntry(entry)
@@ -367,6 +465,7 @@ export function useWebRTC({
   }
 
   return {
+    setIceServers,
     startCall,
     handleOffer,
     handleAnswer,

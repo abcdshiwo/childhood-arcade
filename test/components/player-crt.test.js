@@ -91,6 +91,10 @@ vi.mock('../../src/composables/useEmulator.js', async () => {
         boot: vi.fn(async () => {
           const canvas = document.createElement('canvas')
           canvas.className = 'portal-canvas'
+          canvas.captureStream = vi.fn(() => ({
+            addTrack: vi.fn(),
+            getTracks: () => [],
+          }))
           wrapperRef.value?.append(canvas)
         }),
         destroy: vi.fn(async () => {}),
@@ -201,6 +205,7 @@ function createSignal(isHost = false) {
 
 function createRtc() {
   return {
+    setIceServers: vi.fn(),
     sendData: vi.fn(),
     sendControlPulse: vi.fn(async () => true),
     startCall: vi.fn(),
@@ -263,6 +268,113 @@ afterEach(() => {
 })
 
 describe('Player arcade CRT behavior', () => {
+  test('applies TURN servers from welcome before negotiating room peers', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+    const iceServers = [{
+      urls: ['turn:arcade.abcds.de:3478?transport=udp'],
+      username: 'expires:guest-1',
+      credential: 'temporary-credential',
+    }]
+
+    signal.emit('welcome', {
+      peerId: 'guest-1',
+      isHost: false,
+      peers: [],
+      chat: [],
+      iceServers,
+    })
+    await nextTick()
+
+    expect(harness.rtc.setIceServers).toHaveBeenCalledWith(iceServers)
+  })
+
+  test('invites a guest that joins before the host emulator finishes booting', async () => {
+    const runtime = deferred()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockReturnValue(runtime.promise)
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    signal.emit('peer-joined', {
+      peer: { id: 'guest-early', isHost: false, username: 'guest' },
+    })
+    await settlePlayer()
+    expect(harness.rtc.startCall).not.toHaveBeenCalled()
+
+    runtime.resolve({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    await settlePlayer()
+
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+    expect(harness.rtc.startCall).toHaveBeenCalledWith(
+      'guest-early',
+      expect.objectContaining({ getTracks: expect.any(Function) }),
+    )
+  })
+
+  test('signaling close discards stale RTC and decoded guest stream state', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+    const video = wrapper.get('.remote-video')
+    await video.trigger('playing')
+    await nextTick()
+    expect(video.classes()).toContain('stream-visible')
+
+    signal.emit('closed', {})
+    await nextTick()
+
+    expect(harness.rtc.close).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.remote-video').classes()).not.toContain('stream-visible')
+    expect(wrapper.get('.guest-waiting').text()).toContain('重新连接')
+  })
+
+  test('host re-invites the same guest after signaling reconnects', async () => {
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    const guest = { id: 'guest-reconnect', isHost: false, username: 'guest' }
+    signal.emit('peer-joined', { peer: guest })
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+
+    signal.emit('closed', {})
+    signal.emit('welcome', {
+      peerId: 'host-1',
+      isHost: true,
+      peers: [guest],
+      chat: [],
+      iceServers: [],
+    })
+    await settlePlayer()
+
+    expect(harness.rtc.close).toHaveBeenCalledTimes(1)
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+    expect(harness.rtc.startCall).toHaveBeenLastCalledWith(
+      'guest-reconnect',
+      expect.objectContaining({ getTracks: expect.any(Function) }),
+    )
+  })
+
   test('shows the catalog Chinese title and exact English title in the player toolbar', async () => {
     const rom = makeRom()
     rom.title = "The King of Fighters '97 (NGM-2320)"
