@@ -1,8 +1,10 @@
 import { createHmac } from 'node:crypto'
+import { isIP } from 'node:net'
 
 const DEFAULT_TTL_SECONDS = 3600
 const MIN_TTL_SECONDS = 300
 const MAX_TTL_SECONDS = 86400
+const TURN_URL_PATTERN = /^(turn|turns):(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(?::([0-9]{1,5}))?(?:\?transport=(udp|tcp))?$/
 
 export function readTurnConfig(env = process.env) {
   const rawUrls = String(env.TURN_URLS ?? '').trim()
@@ -49,16 +51,24 @@ export function issueTurnIceServers(config, { subject, nowMs = Date.now() } = {}
 }
 
 function parseTurnUrl(value) {
-  let url
-  try {
-    url = new URL(value)
-  } catch {
+  const match = TURN_URL_PATTERN.exec(value)
+  if (!match) {
     throw new Error('TURN_URLS entries must be valid turn: or turns: URLs')
   }
-  if (!['turn:', 'turns:'].includes(url.protocol) || !url.pathname) {
-    throw new Error('TURN_URLS entries must use the turn: or turns: scheme')
+
+  const host = match[2]
+  if (host.startsWith('[') && isIP(host.slice(1, -1)) !== 6) {
+    throw new Error('TURN_URLS entries must contain a valid host')
   }
-  return url.href
+
+  if (match[3]) {
+    const port = Number(match[3])
+    if (port < 1 || port > 65535) {
+      throw new Error('TURN_URLS entries must contain a valid port')
+    }
+  }
+
+  return value
 }
 
 function sanitizeSubject(subject) {

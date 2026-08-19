@@ -79,6 +79,31 @@ test('rejects partial configuration and non-TURN URLs', () => {
   )
 })
 
+test('rejects malformed TURN URLs instead of treating opaque URI paths as hosts', () => {
+  const malformedUrls = [
+    'turn:/',
+    'turn:///foo',
+    'turn:host/path',
+    'turn:host:3478#fragment',
+    'turn:user@host',
+    'turn:host?foo=bar',
+    'turn:host:3478?transport=sctp',
+    'turn:host:3478?transport=udp&foo=bar',
+    'turn::3478',
+    'turn:host:not-a-port',
+    'turn:host:0',
+    'turn:host:65536',
+  ]
+
+  for (const url of malformedUrls) {
+    assert.throws(
+      () => readTurnConfig({ TURN_URLS: url, TURN_SHARED_SECRET: 'secret' }),
+      /TURN_URLS|turn:|turns:/i,
+      url,
+    )
+  }
+})
+
 test('defaults and bounds the credential TTL', () => {
   const base = {
     TURN_URLS: 'turn:arcade.abcds.de:3478',
