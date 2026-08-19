@@ -52,3 +52,26 @@ test('returns offer delivery status to the WebRTC caller', () => {
   assert.deepEqual(socket.sent, [{ type: 'offer', to: 'peer-1', sdp: { type: 'offer' } }])
   signal.close()
 })
+
+test('carries the negotiation token through offer answer and ICE frames', () => {
+  const signal = useRoomSignal({ code: 'ROOM1' })
+  signal.connect()
+  const socket = FakeWebSocket.instances[0]
+  socket.readyState = FakeWebSocket.OPEN
+
+  signal.sendOffer('peer-1', { type: 'offer' }, '1710000000000-1')
+  signal.sendAnswer('peer-1', { type: 'answer' }, '1710000000000-1')
+  signal.sendIce('peer-1', { candidate: 'candidate:1' }, '1710000000000-1')
+
+  assert.deepEqual(socket.sent, [
+    { type: 'offer', to: 'peer-1', sdp: { type: 'offer' }, negotiationId: '1710000000000-1' },
+    { type: 'answer', to: 'peer-1', sdp: { type: 'answer' }, negotiationId: '1710000000000-1' },
+    {
+      type: 'ice',
+      to: 'peer-1',
+      candidate: { candidate: 'candidate:1' },
+      negotiationId: '1710000000000-1',
+    },
+  ])
+  signal.close()
+})

@@ -13,12 +13,15 @@ const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ]
 const MAX_PENDING_ICE_CANDIDATES = 256
+const DEFAULT_ANSWER_TIMEOUT_MS = 10_000
+const DEFAULT_DISCONNECT_GRACE_MS = 3_000
 
 const CONTROL_BUTTONS = new Set(['select', 'start'])
 const DEFAULT_CONTROL_ACK_TIMEOUT_MS = 250
 const DEFAULT_CONTROL_MAX_ATTEMPTS = 3
 const INVALID_MESSAGE = Symbol('invalid-message')
 let fallbackControlEpoch = 0
+let negotiationSequence = 0
 
 function defaultCreateControlEpoch() {
   try {
@@ -48,6 +51,28 @@ function validControlId(id) {
   if (separator <= 0 || separator === id.length - 1) return false
   return id.slice(0, separator).trim().length > 0
     && /^[1-9]\d*$/.test(id.slice(separator + 1))
+}
+
+function createNegotiationId() {
+  negotiationSequence += 1
+  return `${Date.now()}-${negotiationSequence}`
+}
+
+function normalizeNegotiationId(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return null
+  return value
+}
+
+function compareNegotiationIds(left, right) {
+  if (left === right) return 0
+  const a = /^(\d+)-(\d+)$/.exec(left || '')
+  const b = /^(\d+)-(\d+)$/.exec(right || '')
+  if (!a || !b) return null
+  const at = Number(a[1]); const bt = Number(b[1])
+  const as = Number(a[2]); const bs = Number(b[2])
+  if (at !== bt) return at < bt ? -1 : 1
+  if (as !== bs) return as < bs ? -1 : 1
+  return 0
 }
 
 function normalizeTurnIceServers(servers) {
@@ -81,11 +106,16 @@ export function useWebRTC({
   onDataMessage,
   onControlPulse,
   onStateChange,
+  onPeerFailure,
+  answerTimeoutMs = DEFAULT_ANSWER_TIMEOUT_MS,
+  disconnectGraceMs = DEFAULT_DISCONNECT_GRACE_MS,
   controlAckTimeoutMs = DEFAULT_CONTROL_ACK_TIMEOUT_MS,
   controlMaxAttempts = DEFAULT_CONTROL_MAX_ATTEMPTS,
   createControlEpoch = defaultCreateControlEpoch,
 }) {
   const ackTimeoutMs = positiveNumber(controlAckTimeoutMs, DEFAULT_CONTROL_ACK_TIMEOUT_MS)
+  const answerWaitMs = positiveNumber(answerTimeoutMs, DEFAULT_ANSWER_TIMEOUT_MS)
+  const disconnectWaitMs = positiveNumber(disconnectGraceMs, DEFAULT_DISCONNECT_GRACE_MS)
   const maxControlAttempts = positiveInteger(controlMaxAttempts, DEFAULT_CONTROL_MAX_ATTEMPTS)
 
   // peerId → channel state and reliability bookkeeping for that peer.
@@ -101,13 +131,64 @@ export function useWebRTC({
     iceServers = [...DEFAULT_ICE_SERVERS, ...normalizeTurnIceServers(servers)]
   }
 
-  function enqueueIceCandidate(peerId, candidate) {
-    let queue = pendingIceCandidates.get(peerId)
+  function clearAnswerTimer(entry) {
+    if (!entry.answerTimer) return
+    clearTimeout(entry.answerTimer)
+    entry.answerTimer = null
+  }
+
+  function clearDisconnectTimer(entry) {
+    if (!entry.disconnectTimer) return
+    clearTimeout(entry.disconnectTimer)
+    entry.disconnectTimer = null
+  }
+
+  function failPeer(entry, reason) {
+    if (!isCurrentEntry(entry)) return
+    const { peerId } = entry
+    closePeer(peerId)
+    try { onPeerFailure?.(peerId, reason) } catch {}
+  }
+
+  function armAnswerTimeout(entry) {
+    clearAnswerTimer(entry)
+    entry.answerTimer = setTimeout(() => {
+      entry.answerTimer = null
+      failPeer(entry, 'answer-timeout')
+    }, answerWaitMs)
+  }
+
+  function armDisconnectTimeout(entry, reason) {
+    if (entry.disconnectTimer) return
+    entry.disconnectTimer = setTimeout(() => {
+      entry.disconnectTimer = null
+      failPeer(entry, reason)
+    }, disconnectWaitMs)
+  }
+
+  function iceQueueKey(negotiationId = null) {
+    return negotiationId || ''
+  }
+
+  function clearPeerIceCandidates(peerId) {
+    pendingIceCandidates.delete(peerId)
+  }
+
+  function enqueueIceCandidate(peerId, candidate, negotiationId = null) {
+    let pending = pendingIceCandidates.get(peerId)
+    if (!pending) {
+      pending = { total: 0, queues: new Map() }
+      pendingIceCandidates.set(peerId, pending)
+    }
+    if (pending.total >= MAX_PENDING_ICE_CANDIDATES) return
+    const key = iceQueueKey(negotiationId)
+    let queue = pending.queues.get(key)
     if (!queue) {
       queue = []
-      pendingIceCandidates.set(peerId, queue)
+      pending.queues.set(key, queue)
     }
-    if (queue.length < MAX_PENDING_ICE_CANDIDATES) queue.push(candidate)
+    queue.push(candidate)
+    pending.total += 1
   }
 
   function drainIceCandidates(entry) {
@@ -115,9 +196,12 @@ export function useWebRTC({
     if (entry.iceDrain) return entry.iceDrain
 
     entry.iceDrain = (async () => {
-      const queue = pendingIceCandidates.get(entry.peerId)
+      const pending = pendingIceCandidates.get(entry.peerId)
+      const queueKey = iceQueueKey(entry.negotiationId)
+      const queue = pending?.queues.get(queueKey)
       while (isCurrentEntry(entry) && entry.remoteDescriptionReady && queue?.length) {
         const candidate = queue.shift()
+        pending.total -= 1
         try {
           await entry.pc.addIceCandidate(candidate)
         } catch (err) {
@@ -125,7 +209,10 @@ export function useWebRTC({
           onStateChange?.('ice:error')
         }
       }
-      if (queue?.length === 0) pendingIceCandidates.delete(entry.peerId)
+      if (pendingIceCandidates.get(entry.peerId) === pending) {
+        if (queue?.length === 0) pending?.queues.delete(queueKey)
+        if (pending?.queues.size === 0) pendingIceCandidates.delete(entry.peerId)
+      }
     })().finally(() => {
       entry.iceDrain = null
     })
@@ -285,13 +372,14 @@ export function useWebRTC({
     }
   }
 
-  function getOrCreate(peerId, { initiatorStream = null } = {}) {
+  function getOrCreate(peerId, { initiatorStream = null, negotiationId = null } = {}) {
     let entry = peers.get(peerId)
     if (entry) return entry
 
     const pc = new RTCPeerConnection({ iceServers })
     entry = {
       peerId,
+      negotiationId,
       pc,
       inputDc: null,
       controlsDc: null,
@@ -301,37 +389,49 @@ export function useWebRTC({
       handledControlIds: new Set(),
       remoteDescriptionReady: false,
       iceDrain: null,
+      answerTimer: null,
+      disconnectTimer: null,
       closed: false,
     }
     peers.set(peerId, entry)
 
     pc.onicecandidate = (ev) => {
-      if (isCurrentEntry(entry) && ev.candidate) signal.sendIce(peerId, ev.candidate)
+      if (isCurrentEntry(entry) && ev.candidate) {
+        signal.sendIce(peerId, ev.candidate, entry.negotiationId)
+      }
     }
     pc.ontrack = (ev) => {
       if (isCurrentEntry(entry)) onRemoteStream?.(ev.streams[0])
     }
     pc.onconnectionstatechange = () => {
       if (!isCurrentEntry(entry)) return
+      const state = pc.connectionState
       if (
-        pc.connectionState === 'disconnected'
-        || pc.connectionState === 'closed'
-        || pc.connectionState === 'failed'
+        state === 'disconnected'
+        || state === 'closed'
+        || state === 'failed'
       ) {
         settleAllControls(entry)
       }
-      onStateChange?.(pc.connectionState)
+      onStateChange?.(state, entry.peerId)
+      if (state === 'failed') failPeer(entry, 'connection-failed')
+      else if (state === 'disconnected') armDisconnectTimeout(entry, 'connection-disconnected')
+      else if (state === 'connected') clearDisconnectTimer(entry)
     }
     pc.oniceconnectionstatechange = () => {
       if (!isCurrentEntry(entry)) return
+      const state = pc.iceConnectionState
       if (
-        pc.iceConnectionState === 'disconnected'
-        || pc.iceConnectionState === 'closed'
-        || pc.iceConnectionState === 'failed'
+        state === 'disconnected'
+        || state === 'closed'
+        || state === 'failed'
       ) {
         settleAllControls(entry)
       }
-      onStateChange?.('ice:' + pc.iceConnectionState)
+      onStateChange?.('ice:' + state, entry.peerId)
+      if (state === 'failed') failPeer(entry, 'ice-failed')
+      else if (state === 'disconnected') armDisconnectTimeout(entry, 'ice-disconnected')
+      else if (state === 'connected' || state === 'completed') clearDisconnectTimer(entry)
     }
     pc.ondatachannel = (ev) => {
       // Guest (non-initiator) receives the host's labeled channels here.
@@ -359,24 +459,45 @@ export function useWebRTC({
   }
 
   async function startCall(peerId, stream) {
-    const entry = getOrCreate(peerId, { initiatorStream: stream })
+    // Every retry gets a fresh PC and a new token. This makes delayed answer
+    // and ICE frames from the previous attempt harmless.
+    closePeer(peerId)
+    const negotiationId = createNegotiationId()
+    const entry = getOrCreate(peerId, { initiatorStream: stream, negotiationId })
     const { pc } = entry
     const offer = await pc.createOffer()
     if (!isCurrentEntry(entry)) return false
     await pc.setLocalDescription(offer)
     if (!isCurrentEntry(entry)) return false
-    if (signal.sendOffer(peerId, offer) === false) {
+    if (signal.sendOffer(peerId, offer, negotiationId) === false) {
       closePeer(peerId)
       return false
     }
+    armAnswerTimeout(entry)
     return true
   }
 
-  async function handleOffer(fromPeerId, sdp) {
-    const entry = getOrCreate(fromPeerId)
+  async function handleOffer(fromPeerId, sdp, rawNegotiationId = null) {
+    const negotiationId = normalizeNegotiationId(rawNegotiationId)
+    const existing = peers.get(fromPeerId)
+    if (existing) {
+      if (!negotiationId && existing.negotiationId) return false
+      if (negotiationId && existing.negotiationId) {
+        const comparison = compareNegotiationIds(negotiationId, existing.negotiationId)
+        if (comparison !== null && comparison <= 0) return false
+        if (comparison === null && negotiationId !== existing.negotiationId) return false
+      }
+      closePeer(fromPeerId)
+    }
+    const entry = getOrCreate(fromPeerId, { negotiationId })
     const { pc } = entry
     entry.remoteDescriptionReady = false
-    await pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    } catch (err) {
+      if (isCurrentEntry(entry)) failPeer(entry, 'offer-error')
+      return false
+    }
     if (!isCurrentEntry(entry)) return
     entry.remoteDescriptionReady = true
     await drainIceCandidates(entry)
@@ -385,24 +506,37 @@ export function useWebRTC({
     if (!isCurrentEntry(entry)) return
     await pc.setLocalDescription(answer)
     if (!isCurrentEntry(entry)) return
-    signal.sendAnswer(fromPeerId, answer)
+    signal.sendAnswer(fromPeerId, answer, entry.negotiationId)
+    return true
   }
 
-  async function handleAnswer(fromPeerId, sdp) {
+  async function handleAnswer(fromPeerId, sdp, rawNegotiationId = null) {
     const entry = peers.get(fromPeerId)
     if (!entry) return
+    const negotiationId = normalizeNegotiationId(rawNegotiationId)
+    if (entry.negotiationId !== negotiationId) return false
     entry.remoteDescriptionReady = false
-    await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    try {
+      await entry.pc.setRemoteDescription(new RTCSessionDescription(sdp))
+    } catch (err) {
+      if (isCurrentEntry(entry)) failPeer(entry, 'answer-error')
+      return false
+    }
     if (!isCurrentEntry(entry)) return
     entry.remoteDescriptionReady = true
+    clearAnswerTimer(entry)
     await drainIceCandidates(entry)
+    return true
   }
 
-  async function handleIce(fromPeerId, candidate) {
-    enqueueIceCandidate(fromPeerId, candidate)
+  async function handleIce(fromPeerId, candidate, rawNegotiationId = null) {
+    const negotiationId = normalizeNegotiationId(rawNegotiationId)
     const entry = peers.get(fromPeerId)
+    if (entry && entry.negotiationId !== negotiationId) return false
+    enqueueIceCandidate(fromPeerId, candidate, negotiationId)
     if (!entry || !isCurrentEntry(entry) || !entry.remoteDescriptionReady) return
     await drainIceCandidates(entry)
+    return true
   }
 
   function sendData(msg) {
@@ -443,6 +577,8 @@ export function useWebRTC({
   function closeEntry(entry) {
     entry.closed = true
     entry.remoteDescriptionReady = false
+    clearAnswerTimer(entry)
+    clearDisconnectTimer(entry)
     settleAllControls(entry)
     try { entry.inputDc?.close() } catch {}
     try { entry.controlsDc?.close() } catch {}
@@ -461,7 +597,7 @@ export function useWebRTC({
   }
 
   function closePeer(peerId) {
-    pendingIceCandidates.delete(peerId)
+    clearPeerIceCandidates(peerId)
     const entry = peers.get(peerId)
     if (!entry) return
     closeEntry(entry)
