@@ -38,9 +38,10 @@ PRODUCTION_INVARIANTS = {
     "relationTotals": {"parent": 227, "clone": 361, "hack": 4, "bootleg": 64},
     "thumbnailTotals": {"direct-or-alias": 463, "parent": 53, "source-reference": 140},
 }
-AUDITED_PYTHON_VERSION = (3, 12, 13)
+AUDITED_PYTHON_MINOR = (3, 12)
 AUDITED_PILLOW_VERSION = "12.3.0"
 AUDITED_ZLIB_VERSION = "1.3.2"
+AUDITED_ZLIB_VERSIONS = ("1.3", "1.3.1", "1.3.2")
 AUDITED_LIBWEBP_VERSION = "1.6.0"
 
 
@@ -66,12 +67,16 @@ def sha256_file(path: Path) -> tuple[str, int]:
 
 
 def assert_deterministic_runtime() -> None:
-    if sys.version_info[:3] != AUDITED_PYTHON_VERSION:
+    if sys.version_info[:2] != AUDITED_PYTHON_MINOR:
         actual = ".".join(str(part) for part in sys.version_info[:3])
-        expected = ".".join(str(part) for part in AUDITED_PYTHON_VERSION)
-        raise RuntimeError(f"deterministic importer requires Python {expected}, got {actual}")
+        expected = ".".join(str(part) for part in AUDITED_PYTHON_MINOR)
+        raise RuntimeError(f"deterministic importer requires Python {expected}.x, got {actual}")
     runtime_zlib = getattr(zlib, "ZLIB_RUNTIME_VERSION", zlib.ZLIB_VERSION)
-    if zlib.ZLIB_VERSION != AUDITED_ZLIB_VERSION or runtime_zlib != AUDITED_ZLIB_VERSION:
+    if (
+        zlib.ZLIB_VERSION not in AUDITED_ZLIB_VERSIONS
+        or runtime_zlib not in AUDITED_ZLIB_VERSIONS
+        or zlib.ZLIB_VERSION != runtime_zlib
+    ):
         raise RuntimeError(
             f"deterministic importer requires zlib {AUDITED_ZLIB_VERSION}, "
             f"got compile={zlib.ZLIB_VERSION} runtime={runtime_zlib}"

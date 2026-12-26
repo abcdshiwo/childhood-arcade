@@ -68,7 +68,10 @@ export async function runSuite(mode, projectRoot = PROJECT_ROOT) {
     )
   }
 
-  return runProcess(['--test', ...files], projectRoot)
+  const testArgs = mode === 'browser'
+    ? ['--test', '--test-concurrency=1', ...files]
+    : ['--test', ...files]
+  return runProcess(testArgs, projectRoot)
 }
 
 export async function main(requestedMode = process.argv[2]) {

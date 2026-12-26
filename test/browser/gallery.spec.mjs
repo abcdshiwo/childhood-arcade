@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -138,11 +137,14 @@ function browserHarnessPlugin(requestedThumbnails) {
 
 async function startTestServer() {
   const requestedThumbnails = new Set()
-  const cacheDir = mkdtempSync(join(tmpdir(), 'gallery-vite-cache-'))
+  const cacheRoot = join(PROJECT_ROOT, 'node_modules', '.vite-test-cache')
+  mkdirSync(cacheRoot, { recursive: true })
+  const cacheDir = mkdtempSync(join(cacheRoot, 'gallery-'))
   const server = await createServer({
     root: PROJECT_ROOT,
     cacheDir,
     logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true, include: ['vue'] },
     server: { host: '127.0.0.1', port: 0 },
     plugins: [browserHarnessPlugin(requestedThumbnails)],
   })

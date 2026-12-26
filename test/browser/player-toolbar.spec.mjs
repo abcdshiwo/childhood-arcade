@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
@@ -253,13 +255,23 @@ function browserHarnessPlugin(controlMessages) {
 
 async function startTestServer() {
   const controlMessages = []
+  const cacheRoot = join(PROJECT_ROOT, 'node_modules', '.vite-test-cache')
+  mkdirSync(cacheRoot, { recursive: true })
+  const cacheDir = mkdtempSync(join(cacheRoot, 'toolbar-'))
   const server = await createServer({
     root: PROJECT_ROOT,
+    cacheDir,
     logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true, include: ['vue'] },
     server: { host: '127.0.0.1', port: 0 },
     plugins: [browserHarnessPlugin(controlMessages)],
   })
   await server.listen()
+  const originalClose = server.close.bind(server)
+  server.close = async () => {
+    await originalClose()
+    rmSync(cacheDir, { recursive: true, force: true })
+  }
   return server
 }
 
