@@ -316,3 +316,41 @@ test('useEmulator.captureCoverBlob captures current screenshot frame as PNG Blob
   assert.equal(cover.type, 'image/png')
   assert.equal(await cover.text(), 'PNG-FRAME-BYTES')
 })
+
+test('useEmulator.captureCoverBlob falls back to currentCanvas.toBlob when screenshot() fails (C1)', async () => {
+  const canvasEl = {
+    style: {},
+    isConnected: true,
+    setAttribute() {},
+    classList: { add() {} },
+    focus() {},
+    remove() {},
+    toBlob(cb, mime) {
+      cb(new Blob(['CANVAS-FALLBACK-PNG'], { type: mime || 'image/png' }))
+    },
+  }
+  const emu = useEmulator({
+    documentRef: { fullscreenElement: null, createElement: () => ({ ...canvasEl, style: {} }) },
+    navigatorRef: {},
+    prepare: async () => ({
+      getCanvas: () => canvasEl,
+      async start() {},
+      async exit() {},
+      async screenshot() {
+        throw new Error('screenshot unsupported')
+      },
+    }),
+    registerBeforeUnmount: () => {},
+  })
+  emu.wrapperRef.value = { append() {} }
+
+  await emu.boot({
+    core: 'fceumm',
+    coreJsUrl: '/fceumm.js',
+    coreWasmUrl: '/fceumm.wasm',
+    rom: { fileName: 'a.nes', fileContent: new Uint8Array([1]) },
+  })
+  const fallbackCover = await emu.captureCoverBlob()
+  assert.ok(fallbackCover instanceof Blob)
+  assert.equal(await fallbackCover.text(), 'CANVAS-FALLBACK-PNG')
+})

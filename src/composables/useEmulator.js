@@ -262,10 +262,10 @@ export function useEmulator({
         rawBlob = await inst.screenshot()
       } catch {}
     }
-    if (!rawBlob && typeof canvasElement?.toBlob === 'function') {
+    if (!rawBlob && typeof currentCanvas?.toBlob === 'function') {
       rawBlob = await new Promise((resolve) => {
         try {
-          canvasElement.toBlob((blob) => resolve(blob || null), 'image/png')
+          currentCanvas.toBlob((blob) => resolve(blob || null), 'image/png')
         } catch {
           resolve(null)
         }

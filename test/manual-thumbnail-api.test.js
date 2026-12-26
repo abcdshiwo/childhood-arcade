@@ -163,4 +163,24 @@ test('POST /api/roms/:id/thumbnail stores content-addressed PNG/WebP cover, enfo
   const oldAssetStillInDb = db.select().from(assets).where(eq(assets.id, firstAsset.id)).limit(1).get()
   assert.equal(oldAssetStillInDb, undefined)
   assert.equal(existsSync(join(assetRoot, firstAsset.filePath)), false)
+
+  // JPEG magic-byte upload succeeds and GET sets X-Content-Type-Options: nosniff (M5)
+  const jpegBytes = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+    Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0\xff\xd9', 'latin1'),
+  ])
+  const jpegRes = await app.request(`http://127.0.0.1:3000/api/roms/${rom.id}/thumbnail`, {
+    method: 'POST',
+    headers: { Cookie: ownerCookie, 'Content-Type': 'image/jpeg' },
+    body: jpegBytes,
+  })
+  assert.equal(jpegRes.status, 200, await jpegRes.clone().text())
+  const updated3 = await jpegRes.json()
+  const getJpeg = await app.request(`http://127.0.0.1:3000${updated3.thumbnailUrl}`, {
+    headers: { Cookie: ownerCookie },
+  })
+  assert.equal(getJpeg.status, 200)
+  assert.equal(getJpeg.headers.get('content-type'), 'image/jpeg')
+  assert.equal(getJpeg.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(Buffer.from(await getJpeg.arrayBuffer()), jpegBytes)
 })

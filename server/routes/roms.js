@@ -951,8 +951,14 @@ romRoutes.post('/:id/thumbnail', requireAuth, async (c) => {
       if (await assetStillReferenced(oldAssetId)) continue
       const oldAsset = (await db.select().from(assets).where(eq(assets.id, oldAssetId)).limit(1))[0]
       if (!oldAsset) continue
-      try { unlinkSync(resolveAssetPath(oldAsset)) } catch {}
-      await db.delete(assets).where(eq(assets.id, oldAssetId))
+      let oldFullPath = null
+      try { oldFullPath = resolveAssetPath(oldAsset) } catch {}
+      try {
+        await db.delete(assets).where(eq(assets.id, oldAssetId))
+        if (oldFullPath) {
+          try { unlinkSync(oldFullPath) } catch {}
+        }
+      } catch {}
     }
 
     return c.json(await serializeRomById(id))
@@ -1273,6 +1279,7 @@ romRoutes.get('/:id/thumbnail', async (c) => {
     return c.json({ error: 'not found' }, 404)
   }
   c.header('Content-Type', asset.mimeType || 'image/webp')
+  c.header('X-Content-Type-Options', 'nosniff')
   c.header('Content-Length', String(metadata.size))
   c.header('ETag', `"${asset.sha256}"`)
   const immutableCatalogAsset = Boolean(

@@ -177,12 +177,14 @@ test('useWebRTC forwards sender peerId on input DataChannel and measures ping/po
 
   const dataMessages = []
   const latencySamples = []
+  const stateEvents = []
 
   try {
     const rtc = useWebRTC({
       signal: { sendIce() {}, sendOffer() { return true }, sendAnswer() {} },
       onDataMessage: (msg, peerId) => dataMessages.push({ msg, peerId }),
       onLatency: (rttMs, peerId) => latencySamples.push({ rttMs, peerId }),
+      onStateChange: (state, peerId) => stateEvents.push({ state, peerId }),
       pingIntervalMs: 25,
     })
 
@@ -191,17 +193,27 @@ test('useWebRTC forwards sender peerId on input DataChannel and measures ping/po
     inputDc.open()
     controlsDc.open()
 
+    // DataChannel state transitions include peerId (I1)
+    assert.deepEqual(stateEvents, [
+      { state: 'dc:open', peerId: 'guest-bob' },
+      { state: 'controls:open', peerId: 'guest-bob' },
+    ])
+
     // Sender peerId forwarded on input DataChannel!
     inputDc.receive({ type: 'input', action: 'down', button: 'a' })
     assert.deepEqual(dataMessages, [
       { msg: { type: 'input', action: 'down', button: 'a' }, peerId: 'guest-bob' },
     ])
 
+    // Future-timestamp pong (negative elapsed) is discarded rather than clamped to 1ms (M4)
+    controlsDc.receive({ type: 'pong', ts: performance.now() + 5000 })
+    assert.equal(latencySamples.length, 0)
+
     // Inbound ping gets immediate pong response
     controlsDc.receive({ type: 'ping', ts: 4321 })
     assert.deepEqual(controlsDc.sent.at(-1), { type: 'pong', ts: 4321 })
 
-    // Wait for scheduled outbound ping, echo back pong, verify RTT callback
+    // Echo back pong for outbound ping, verify RTT callback
     await new Promise((r) => setTimeout(r, 35))
     const outboundPing = controlsDc.sent.find((m) => m.type === 'ping')
     assert.ok(outboundPing, 'expected outbound ping on controls channel')

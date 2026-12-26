@@ -596,6 +596,7 @@ watch(emulatorReady, (ready, wasReady) => {
     freezeBootMappings()
   } else if (wasReady) {
     booted.value = false
+    releaseHeldNetplayP2Buttons()
     releaseMappedPulses()
   }
 }, { flush: 'sync' })
@@ -714,6 +715,7 @@ const displayName = computed(() => localizedTitle.value?.titleZh || (isGuestMode
 const displayNameEn = computed(() => localizedTitle.value?.showEnglish ? localizedTitle.value.titleEn : '')
 watch(() => signalMe.value?.isHost, (isHost, wasHost) => {
   if (isHost !== wasHost) {
+    releaseHeldNetplayP2Buttons()
     releaseMappedPulses()
     clearGuestControlLocks()
   }
@@ -760,6 +762,7 @@ async function loadMeta() {
       }
       const found = {
         id: room.romId,
+        userId: room.romUserId ?? null,
         title: room.romTitle,
         platform: room.romPlatform,
         setName: room.romSetName,
@@ -1129,6 +1132,7 @@ async function onHotApplyInput() {
   showInput.value = false
   if (!booted.value || isGuestMode.value || applyingInput.value) return
   applyingInput.value = true
+  releaseHeldNetplayP2Buttons()
   releaseMappedPulses()
   showToast('正在应用新键位…')
   try {
@@ -1316,10 +1320,20 @@ function onPageHide() {
 // Fires when the remote video element actually has decoded frames on screen
 // (not merely when tracks arrive). Using this instead of onRemoteStream avoids
 // hiding the waiting overlay before any pixel has been drawn.
+let lastRecordedGuestRecentRomId = null
+watch(
+  [() => romMeta.value?.id, remoteStreamPlaying, () => Boolean(authLoading?.value)],
+  ([romId, playing, loadingAuth]) => {
+    if (!playing || loadingAuth || !romId) return
+    if (lastRecordedGuestRecentRomId === romId) return
+    lastRecordedGuestRecentRomId = romId
+    recordRecentPlay(romId)
+  },
+)
+
 function onVideoPlaying() {
   remoteStreamPlaying.value = true
   remoteStreamActive.value = !!romMeta.value
-  if (romMeta.value?.id) recordRecentPlay(romMeta.value.id)
 }
 
 // Browser autoplay policy blocks playback with audio until a user gesture.
@@ -1405,7 +1419,13 @@ function setupRoom() {
     },
     onStateChange: (s, peerId) => {
       if (s === 'connected' && isHostMode.value && peerId) clearGuestReconnect(peerId)
-      if (s === 'controls:open') controlsChannelOpen.value = true
+      const currentHostPeer = !isHostMode.value
+        ? Object.values(signalPeers).find((p) => p?.isHost)
+        : null
+      const isStaleGuestHostPeer = Boolean(
+        !isHostMode.value && peerId && currentHostPeer && peerId !== currentHostPeer.id,
+      )
+      if (s === 'controls:open' && !isStaleGuestHostPeer) controlsChannelOpen.value = true
       if (
         s === 'controls:close'
         || s === 'dc:close'
@@ -1417,27 +1437,40 @@ function setupRoom() {
         || s === 'ice:closed'
       ) {
         if (peerId) delete peerLatencies[peerId]
-        if (!isHostMode.value) {
+        if (!isHostMode.value && !isStaleGuestHostPeer) {
           controlsChannelOpen.value = false
           clearGuestControlLocks()
         }
-        if (!peerId || !p2SeatManaged.value || peerId === p2PeerId.value) {
+        if (
+          isHostMode.value
+            ? (!peerId || !p2SeatManaged.value || peerId === p2PeerId.value)
+            : !isStaleGuestHostPeer
+        ) {
           releaseHeldNetplayP2Buttons()
         }
       }
 
-      if (s === 'connected' || s === 'dc:open' || s === 'controls:open') connectionStatus.value = '已连接'
-      else if (s === 'connecting' || s === 'new') connectionStatus.value = '握手中…'
-      else if (s === 'disconnected' || s === 'failed' || s === 'closed') connectionStatus.value = '连接断开'
+      if (s === 'connected' || s === 'dc:open' || s === 'controls:open') {
+        if (!isStaleGuestHostPeer) connectionStatus.value = '已连接'
+      } else if (s === 'connecting' || s === 'new') {
+        if (!isHostMode.value && !isStaleGuestHostPeer) connectionStatus.value = '握手中…'
+      } else if (s === 'disconnected' || s === 'failed' || s === 'closed') {
+        if (!isHostMode.value && !isStaleGuestHostPeer) {
+          connectionStatus.value = '连接断开'
+        } else if (isHostMode.value && Object.keys(peerLatencies).length === 0) {
+          connectionStatus.value = '等待访客连接…'
+        }
+      }
     },
   })
 
   signal.on('welcome', (msg) => {
     rtc.setIceServers?.(msg.iceServers)
     signalMe.value = { peerId: msg.peerId, isHost: msg.isHost }
-    syncRoomSeatFromMessage(msg)
+    for (const key of Object.keys(signalPeers)) delete signalPeers[key]
     for (const p of (msg.peers || [])) signalPeers[p.id] = p
-    if (msg.chat) signalChat.value.push(...msg.chat)
+    signalChat.value = Array.isArray(msg.chat) ? [...msg.chat] : []
+    syncRoomSeatFromMessage(msg)
     showRoom.value = true
     if (msg.isHost) {
       for (const p of (msg.peers || [])) {
@@ -1634,11 +1667,12 @@ async function hostInviteGuest(peerId) {
 
 // -- Host: convert guest-sent retropad button into the corresponding P2 key
 function dispatchP2Button(action, button) {
-  if (!button) return
+  if (action !== 'down' && action !== 'up') return
+  const p2Map = player2KeyMap.value
+  if (!p2Map || typeof button !== 'string' || !Object.hasOwn(p2Map, button)) return
   if (action === 'down') heldNetplayP2Buttons.add(button)
   else heldNetplayP2Buttons.delete(button)
-  const mappedKey = player2KeyMap.value[button]
-  dispatchMappedKey(action, mappedKey)
+  dispatchMappedKey(action, p2Map[button])
 }
 
 function releaseHeldNetplayP2Buttons() {
@@ -1724,6 +1758,8 @@ watch(() => props.id, (now, prev) => {
   if (!prev || now === prev) return
   const sramBytes = portalRef.value?.extractSram?.()
   if (sramBytes) saveManager.syncSramIfChanged(sramBytes).catch(() => {})
+  lastRecordedGuestRecentRomId = null
+  releaseHeldNetplayP2Buttons()
   releaseMappedPulses()
   clearGuestControlLocks()
   controlsChannelOpen.value = false

@@ -55,6 +55,7 @@ function serializeRoom(row, extras = {}) {
 
 function buildExtras({ rom, build, core, publicationMode: mode = null }) {
   return {
+    romUserId: rom.userId,
     romTitle: rom.title,
     romPlatform: rom.platform,
     romSetName: rom.setNameNormalized,

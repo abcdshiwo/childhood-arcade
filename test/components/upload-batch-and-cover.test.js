@@ -175,4 +175,35 @@ describe('Batch ROM Upload Queue & Custom Cover UI', () => {
     await btn.trigger('click')
     expect(wrapper.emitted('set-cover')).toHaveLength(1)
   })
+
+  test('UploadDialog closes cleanly when removing the only failed item after partial batch completion (I5)', async () => {
+    const uploadHandler = vi.fn(async (fd) => {
+      const f = fd.get('file')
+      if (f.name === 'bad.nes') throw new Error('解析失败')
+      return { id: 1, title: 'good', platform: 'nes', fileName: f.name }
+    })
+
+    const wrapper = mount(UploadDialog, {
+      global: { stubs: { teleport: true } },
+      props: { uploadHandler },
+    })
+    await flushPromises()
+
+    await wrapper.get('.drop').trigger('drop', {
+      dataTransfer: {
+        files: [
+          new File(['ok'], 'good.nes'),
+          new File(['bad'], 'bad.nes'),
+        ],
+      },
+    })
+
+    await wrapper.get('[data-testid="upload-submit-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    // Dismissing the remaining failed item leaves only already-completed items -> auto-closes!
+    await wrapper.get('[aria-label="移除该文件"]').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
 })

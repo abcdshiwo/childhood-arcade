@@ -154,17 +154,22 @@ export function useWebRTC({
     entry.pingTimer = null
   }
 
+  function sendPingFrame(entry, dc) {
+    if (!isCurrentEntry(entry) || entry.controlsDc !== dc || dc.readyState !== 'open') {
+      clearPingTimer(entry)
+      return
+    }
+    try {
+      dc.send(JSON.stringify({ type: 'ping', ts: nowMs() }))
+    } catch {}
+  }
+
   function startPingTimer(entry, dc) {
     clearPingTimer(entry)
     if (typeof onLatency !== 'function') return
+    sendPingFrame(entry, dc)
     entry.pingTimer = setInterval(() => {
-      if (!isCurrentEntry(entry) || entry.controlsDc !== dc || dc.readyState !== 'open') {
-        clearPingTimer(entry)
-        return
-      }
-      try {
-        dc.send(JSON.stringify({ type: 'ping', ts: nowMs() }))
-      } catch {}
+      sendPingFrame(entry, dc)
     }, rttIntervalMs)
   }
 
@@ -231,7 +236,7 @@ export function useWebRTC({
           await entry.pc.addIceCandidate(candidate)
         } catch (err) {
           console.warn('[webrtc] failed to add ICE candidate', err)
-          onStateChange?.('ice:error')
+          onStateChange?.('ice:error', entry.peerId)
         }
       }
       if (pendingIceCandidates.get(entry.peerId) === pending) {
@@ -315,8 +320,9 @@ export function useWebRTC({
 
     if (message.type === 'pong') {
       if (Number.isFinite(message.ts) && typeof onLatency === 'function') {
-        const rttMs = Math.max(1, Math.round(nowMs() - message.ts))
-        if (rttMs <= 60_000) {
+        const elapsed = nowMs() - message.ts
+        if (elapsed >= 0 && elapsed <= 60_000) {
+          const rttMs = Math.max(1, Math.round(elapsed))
           try { onLatency(rttMs, entry.peerId) } catch {}
         }
       }
@@ -345,15 +351,13 @@ export function useWebRTC({
   function wireInputChannel(entry, dc) {
     dc.onopen = () => {
       if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
-      onStateChange?.('dc:open')
+      onStateChange?.('dc:open', entry.peerId)
     }
     dc.onclose = () => {
-      if (!isCurrentEntry(entry)) return
-      if (entry.inputDc === dc) {
-        entry.inputDc = null
-        settleAllControls(entry)
-      }
-      onStateChange?.('dc:close')
+      if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
+      entry.inputDc = null
+      settleAllControls(entry)
+      onStateChange?.('dc:close', entry.peerId)
     }
     dc.onmessage = (event) => {
       if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
@@ -367,19 +371,17 @@ export function useWebRTC({
       if (!isCurrentEntry(entry) || entry.controlsDc !== dc) return
       resetControlSession(entry)
       startPingTimer(entry, dc)
-      onStateChange?.('controls:open')
+      onStateChange?.('controls:open', entry.peerId)
     }
     dc.onclose = () => {
-      if (!isCurrentEntry(entry)) return
-      if (entry.controlsDc === dc) {
-        clearPingTimer(entry)
-        entry.controlsDc = null
-        entry.controlEpoch = null
-        entry.controlSequence = 0
-        entry.handledControlIds.clear()
-        settleAllControls(entry)
-      }
-      onStateChange?.('controls:close')
+      if (!isCurrentEntry(entry) || entry.controlsDc !== dc) return
+      clearPingTimer(entry)
+      entry.controlsDc = null
+      entry.controlEpoch = null
+      entry.controlSequence = 0
+      entry.handledControlIds.clear()
+      settleAllControls(entry)
+      onStateChange?.('controls:close', entry.peerId)
     }
     dc.onmessage = (event) => {
       if (!isCurrentEntry(entry)) return
@@ -399,6 +401,7 @@ export function useWebRTC({
 
   function attachControlsChannel(entry, dc) {
     if (entry.controlsDc && entry.controlsDc !== dc) {
+      clearPingTimer(entry)
       settleAllControls(entry)
       try { entry.controlsDc.close() } catch {}
     }

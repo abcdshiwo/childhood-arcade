@@ -228,7 +228,7 @@
           </div>
         </template>
 
-        <div v-if="error" class="err">{{ error }}</div>
+        <div v-if="error || singleItem?.error" class="err">{{ error || singleItem?.error }}</div>
 
         <footer class="df">
           <button type="button" class="btn" :disabled="uploading" @click="$emit('close')">
@@ -343,6 +343,9 @@ const filteredParents = computed(() => {
 watch(asVariant, (on) => {
   if (!on) { parentRomId.value = null; versionLabel.value = ''; parentQuery.value = '' }
 })
+watch(isBatchMode, (batch) => {
+  if (batch) asVariant.value = false
+})
 watch(() => singleItem.value?.platform, () => { parentRomId.value = null; parentQuery.value = '' })
 
 function extBadge(name = '') {
@@ -395,6 +398,14 @@ function onDrop(e) {
 function removeItem(id) {
   if (uploading.value) return
   queue.value = queue.value.filter((item) => item.id !== id)
+  if (queue.value.length > 0 && queue.value.every((i) => i.status === 'done')) {
+    error.value = ''
+    emit('close')
+    return
+  }
+  if (failedCount.value === 0) {
+    error.value = ''
+  }
 }
 
 function clearQueue() {

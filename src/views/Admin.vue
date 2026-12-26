@@ -269,9 +269,16 @@ async function removeUser(u) {
 }
 
 function openUpload() { showUpload.value = true }
-function onUploaded(r) {
-  roms.value = [r, ...roms.value]
-  showUpload.value = false
+function onUploaded(r, meta = {}) {
+  const existingIdx = roms.value.findIndex((item) => item.id === r?.id)
+  if (existingIdx !== -1) {
+    roms.value.splice(existingIdx, 1, r)
+  } else if (r) {
+    roms.value = [r, ...roms.value]
+  }
+  if (!meta?.keepOpen) {
+    showUpload.value = false
+  }
 }
 
 async function deleteRom(r) {

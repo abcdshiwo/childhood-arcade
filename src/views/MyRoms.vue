@@ -563,7 +563,7 @@ function fmtTime(v) {
 .switch input:checked ~ .switch-label { color: var(--success); }
 
 @media (max-width: 820px) {
-  .trow, .trow-head { grid-template-columns: 32px minmax(0, 1fr) 80px; gap: 10px; }
+  .trow, .trow-head { grid-template-columns: 52px minmax(0, 1fr) 80px; gap: 10px; }
   .trow > *:nth-child(n+4), .trow-head > *:nth-child(n+4) { display: none; }
 }
 </style>
