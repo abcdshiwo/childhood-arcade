@@ -20,12 +20,15 @@
 
 <script setup>
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppHeader from './components/AppHeader.vue'
 import { useSettings } from './composables/useSettings.js'
+import { useGamepadUiNav } from './composables/useGamepadUiNav.js'
 
 const route = useRoute()
+const router = useRouter()
 const { settings } = useSettings()
+useGamepadUiNav({ route, router })
 const showChrome = computed(() => !route.meta?.fullscreen)
 const isGallery = computed(() => route.name === 'Gallery')
 </script>

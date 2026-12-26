@@ -14,6 +14,15 @@
       </nav>
 
       <div class="header-right">
+        <span
+          v-if="connectedPads.length > 0"
+          class="gp-pill"
+          data-testid="header-gamepad-badge"
+          :title="`已连接 ${connectedPads.length} 只手柄（支持方向键/摇杆导航，A 确认，B 返回）`"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>
+          <span>{{ connectedPads.length }}</span>
+        </span>
         <button class="theme-btn" type="button" :title="themeTitle" @click="cycle">
           <svg v-if="theme === 'light'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -59,12 +68,14 @@ import { useRouter } from 'vue-router'
 import { useAuth } from '../composables/useAuth.js'
 import { useSettings } from '../composables/useSettings.js'
 import { useTheme } from '../composables/useTheme.js'
+import { useConnectedGamepads } from '../composables/useGamepads.js'
 import { stats as cacheStatsFn, clearCache } from '../composables/useBlobCache.js'
 import ChangePasswordDialog from './ChangePasswordDialog.vue'
 
 const { user, isAuthed, isAdmin, loading, logout } = useAuth()
 const { settings } = useSettings()
 const { theme, cycle } = useTheme()
+const { connectedPads } = useConnectedGamepads()
 
 const cacheLabel = ref('')
 async function refreshCacheStats() {
@@ -179,6 +190,20 @@ onBeforeUnmount(() => document.removeEventListener('click', closeMenu))
   transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
 .theme-btn:hover { background: var(--bg-3); color: var(--text-primary); }
+
+.gp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 
 .user-menu { position: relative; }
 .user-chip {

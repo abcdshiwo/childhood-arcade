@@ -522,3 +522,10 @@ html { scroll-behavior: smooth; }
   background: #000;
 }
 
+/* ===== Living-room Gamepad Couch Mode Focus Ring ===== */
+html[data-gamepad-nav="1"] :focus {
+  outline: 2.5px solid var(--accent) !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px var(--accent-ring) !important;
+}
+
