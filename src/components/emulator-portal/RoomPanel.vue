@@ -33,9 +33,13 @@
         <form class="rp-input" @submit.prevent="submit">
           <input
             v-model="draft"
+            data-testid="room-chat-input"
             placeholder="说点什么…"
             maxlength="500"
             :disabled="!connected"
+            @keydown.stop
+            @keyup.stop
+            @keypress.stop
           />
           <button type="submit" :disabled="!draft.trim() || !connected">发送</button>
         </form>

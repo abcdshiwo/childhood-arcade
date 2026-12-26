@@ -161,6 +161,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { api } from '../api/client.js'
 import { getPlatformInfo } from '../data/config.js'
 import { getArcadeTitle } from '../utils/arcadeTitles.js'
+import { isEditableEventTarget } from '../utils/editableTarget.js'
 import {
   createArtifactGenerationGuard,
   resolveBuildArtifacts,
@@ -664,6 +665,10 @@ function showToast(text) {
 }
 
 function onKeyDown(e) {
+  if (isEditableEventTarget(e.target)) {
+    if (e.key === 'Escape') e.target.blur?.()
+    return
+  }
   if (e.key === 'Escape' && !document.fullscreenElement) goBack()
 }
 
@@ -966,6 +971,7 @@ function dispatchP2Button(action, button) {
 
 // -- Guest: forward keyboard events as button-name messages
 function guestKeyHandler(e) {
+  if (isEditableEventTarget(e.target)) return
   if (!rtc || !signalMe.value || signalMe.value.isHost) return
   if (!canGuestPlay.value) return
   const k = normalizeKeyboardKey(e.key, e.code, e.location)
