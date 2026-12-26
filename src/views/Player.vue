@@ -244,6 +244,7 @@ import {
 } from '../composables/useInputMapping.js'
 import { setNativeGamepadMask } from '../utils/physicalGamepads.js'
 import { useAuth } from '../composables/useAuth.js'
+import { useRecentPlays } from '../composables/useRecentPlays.js'
 import { useRoomSignal } from '../composables/useRoomSignal.js'
 import { useWebRTC } from '../composables/useWebRTC.js'
 import { useGamepads } from '../composables/useGamepads.js'
@@ -261,6 +262,7 @@ const router = useRouter()
 const route = useRoute()
 const { retroarchConfig: inputCfg, mapping } = useInputMapping()
 const { user: authUser, isAuthed, loading: authLoading } = useAuth()
+const { recordRecentPlay } = useRecentPlays()
 const player1KeyMap = shallowRef({ ...(mapping.value?.players?.[1]?.keyboard || mapping.value?.keyboard || {}) })
 const player2KeyMap = shallowRef(buildPlayer2KeyMap(player1KeyMap.value))
 const localPlayerKeyMaps = shallowRef(
@@ -611,6 +613,7 @@ function onBooted() {
   booted.value = true
   loadingSlow.value = false
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }
+  if (romMeta.value?.id) recordRecentPlay(romMeta.value.id)
   maybeShowFirstTimeKeymapHint()
   drainPendingGuestInvites()
 }
@@ -1240,6 +1243,7 @@ function onPageHide() {
 function onVideoPlaying() {
   remoteStreamPlaying.value = true
   remoteStreamActive.value = !!romMeta.value
+  if (romMeta.value?.id) recordRecentPlay(romMeta.value.id)
 }
 
 // Browser autoplay policy blocks playback with audio until a user gesture.

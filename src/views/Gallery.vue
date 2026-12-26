@@ -45,9 +45,20 @@
           class="library-tab"
           :class="{ active: activeTab === 'all' }"
           :aria-pressed="activeTab === 'all'"
-          @click="activeTab = 'all'"
+          @click="selectTab('all')"
         >
           全部 <span>{{ total }}</span>
+        </button>
+        <button
+          type="button"
+          class="library-tab recent-tab"
+          data-testid="recent-tab"
+          :class="{ active: activeTab === 'recent' }"
+          :aria-pressed="activeTab === 'recent'"
+          :disabled="recentCount === 0"
+          @click="selectTab('recent')"
+        >
+          最近游玩 <span>{{ recentCount }}</span>
         </button>
         <button
           v-if="isAuthed"
@@ -56,7 +67,7 @@
           :class="{ active: activeTab === 'favorites' }"
           :aria-pressed="activeTab === 'favorites'"
           :disabled="favoriteCount === 0"
-          @click="activeTab = 'favorites'"
+          @click="selectTab('favorites')"
         >
           <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
             <path d="M12 17.3 5.82 21l1.64-7.03L2 9.24l7.19-.61L12 2l2.81 6.63 7.19.61-5.46 4.73L18.18 21z" />
@@ -71,13 +82,22 @@
           :class="{ active: activeTab === key }"
           :aria-pressed="activeTab === key"
           :disabled="tabCount(key) === 0"
-          @click="activeTab = key"
+          @click="selectTab(key)"
         >
           {{ group.label }} <span>{{ tabCount(key) }}</span>
         </button>
       </nav>
 
       <div class="filter-bar">
+        <label class="filter-control">
+          <span>具体平台</span>
+          <select v-model="platformFilter" data-testid="platform-filter" aria-label="具体平台筛选">
+            <option value="all">全部平台</option>
+            <option v-for="opt in platformOptions" :key="opt.id" :value="opt.id">
+              {{ opt.label }}
+            </option>
+          </select>
+        </label>
         <label class="filter-control">
           <span>核心</span>
           <select v-model="coreFilter" data-testid="core-filter" aria-label="核心筛选">
@@ -221,12 +241,14 @@ import { useRouter } from 'vue-router'
 import { api } from '../api/client.js'
 import { useAuth } from '../composables/useAuth.js'
 import { useSettings } from '../composables/useSettings.js'
-import { getPlatform, tabGroups } from '../constants/platforms.js'
+import { useRecentPlays } from '../composables/useRecentPlays.js'
+import { getPlatform, platforms, tabGroups } from '../constants/platforms.js'
 import { arcadeAccessibleTitle, arcadeSearchText, getArcadeTitle } from '../utils/arcadeTitles.js'
 
 const router = useRouter()
 const { isAuthed } = useAuth()
 const { settings } = useSettings()
+const { recentIds, refreshRecentPlays } = useRecentPlays()
 
 const roms = ref([])
 const localizedTitles = computed(() => {
@@ -237,6 +259,7 @@ const localizedTitles = computed(() => {
 const loading = ref(true)
 const query = ref('')
 const activeTab = ref('all')
+const platformFilter = ref('all')
 const coreFilter = ref('all')
 const variantFilter = ref('all')
 const failedThumbnailIds = ref(new Set())
@@ -246,6 +269,24 @@ const guestPlayEnabled = computed(() => (
 ))
 const total = computed(() => roms.value.length)
 const favoriteCount = computed(() => roms.value.filter((rom) => rom.isFavorite).length)
+const recentOrderMap = computed(() => new Map(recentIds.value.map((id, idx) => [id, idx])))
+const recentCount = computed(() => roms.value.filter((rom) => recentOrderMap.value.has(rom.id)).length)
+const platformOptions = computed(() => {
+  const allowedGroup = tabGroups[activeTab.value]?.platforms
+    ? new Set(tabGroups[activeTab.value].platforms)
+    : null
+  const present = new Set(
+    roms.value
+      .map((rom) => rom.platform)
+      .filter((pid) => pid && (!allowedGroup || allowedGroup.has(pid))),
+  )
+  return Object.keys(platforms)
+    .filter((pid) => present.has(pid))
+    .map((pid) => {
+      const p = getPlatform(pid)
+      return { id: pid, label: `${p.shortLabel} · ${p.displayName}` }
+    })
+})
 const coreOptions = computed(() => (
   [...new Set(roms.value.map((rom) => rom.coreName).filter(Boolean))]
     .sort((left, right) => left.localeCompare(right))
@@ -253,11 +294,25 @@ const coreOptions = computed(() => (
 const hasFilters = computed(() => (
   Boolean(query.value.trim()) ||
   activeTab.value !== 'all' ||
+  platformFilter.value !== 'all' ||
   coreFilter.value !== 'all' ||
   variantFilter.value !== 'all'
 ))
 
-onMounted(load)
+onMounted(() => {
+  refreshRecentPlays()
+  load()
+})
+
+function selectTab(nextTab) {
+  activeTab.value = nextTab
+  if (tabGroups[nextTab] && platformFilter.value !== 'all') {
+    const allowed = new Set(tabGroups[nextTab].platforms)
+    if (!allowed.has(platformFilter.value)) {
+      platformFilter.value = 'all'
+    }
+  }
+}
 
 async function load() {
   loading.value = true
@@ -298,11 +353,20 @@ function searchableText(rom) {
 
 const filtered = computed(() => {
   let list = roms.value
-  if (activeTab.value === 'favorites') {
+  if (activeTab.value === 'recent') {
+    const order = recentOrderMap.value
+    list = list
+      .filter((rom) => order.has(rom.id))
+      .slice()
+      .sort((a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999))
+  } else if (activeTab.value === 'favorites') {
     list = list.filter((rom) => rom.isFavorite)
   } else if (activeTab.value !== 'all') {
     const allowed = new Set(tabGroups[activeTab.value]?.platforms || [])
     list = list.filter((rom) => allowed.has(rom.platform))
+  }
+  if (platformFilter.value !== 'all') {
+    list = list.filter((rom) => rom.platform === platformFilter.value)
   }
   if (coreFilter.value !== 'all') {
     list = list.filter((rom) => rom.coreName === coreFilter.value)
@@ -319,6 +383,7 @@ const filtered = computed(() => {
 function clearFilters() {
   query.value = ''
   activeTab.value = 'all'
+  platformFilter.value = 'all'
   coreFilter.value = 'all'
   variantFilter.value = 'all'
 }
@@ -662,6 +727,7 @@ function onCardKeydown(event, rom) {
 
 .filter-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 10px;
   padding: 12px 0 16px;

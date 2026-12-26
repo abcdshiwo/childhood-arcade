@@ -35,6 +35,7 @@ vi.mock('../../src/components/AppHeader.vue', () => ({
 
 import Gallery from '../../src/views/Gallery.vue'
 import App from '../../src/App.vue'
+import { useRecentPlays } from '../../src/composables/useRecentPlays.js'
 
 const wrappers = []
 const HASH = 'a'.repeat(64)
@@ -319,5 +320,39 @@ describe('CRT gallery', () => {
     expect(wrapper.findAll('.game-card')).toHaveLength(512)
     expect(wrapper.findAll('img')).toHaveLength(512)
     expect(wrapper.findAll('img').every((image) => image.attributes('loading') === 'lazy')).toBe(true)
+  })
+
+  test('filters by specific console platform and orders recent plays newest-first', async () => {
+    harness.auth = { isAuthed: ref(false) }
+    const { recordRecentPlay, clearRecentPlays } = useRecentPlays()
+    clearRecentPlays()
+    recordRecentPlay(301, 2000)
+    recordRecentPlay(302, 5000)
+
+    const rows = [
+      makeRom({ id: 301, title: '魂斗罗', platform: 'nes', coreName: 'fceumm', setName: 'contra' }),
+      makeRom({ id: 302, title: '缩小帽', platform: 'gba', coreName: 'mgba', setName: 'minish_cap' }),
+      makeRom({ id: 303, title: '超级马力欧世界', platform: 'sfc', coreName: 'snes9x', setName: 'smw' }),
+    ]
+
+    try {
+      const wrapper = await mountGallery(rows, { authed: false, guestPlayEnabled: true })
+
+      // Filter by granular platform 'gba'
+      const platSelect = wrapper.get('[data-testid="platform-filter"]')
+      await platSelect.setValue('gba')
+      expect(wrapper.findAll('.game-card').map((c) => c.attributes('data-rom-id'))).toEqual(['302'])
+
+      await platSelect.setValue('all')
+      expect(wrapper.findAll('.game-card')).toHaveLength(3)
+
+      // Switch to Recently Played tab -> ordered 302 (playedAt 5000) before 301 (playedAt 2000)
+      const recentTab = wrapper.get('[data-testid="recent-tab"]')
+      expect(recentTab.text()).toContain('2')
+      await recentTab.trigger('click')
+      expect(wrapper.findAll('.game-card').map((c) => c.attributes('data-rom-id'))).toEqual(['302', '301'])
+    } finally {
+      clearRecentPlays()
+    }
   })
 })
