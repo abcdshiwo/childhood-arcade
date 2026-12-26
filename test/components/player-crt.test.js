@@ -84,22 +84,31 @@ vi.mock('../../src/composables/useEmulator.js', async () => {
   const { ref: vueRef } = await import('vue')
 
   return {
-    useEmulator: () => {
-      const wrapperRef = vueRef(null)
-      const controls = {
-        wrapperRef,
-        boot: vi.fn(async () => {
-          const canvas = document.createElement('canvas')
-          canvas.className = 'portal-canvas'
-          wrapperRef.value?.append(canvas)
-        }),
-        destroy: vi.fn(async () => {}),
-        saveState: vi.fn(),
-        loadState: vi.fn(),
-        captureAudioStream: vi.fn(() => null),
-        toggleFullscreen: vi.fn(),
-        canvas: () => wrapperRef.value?.querySelector('.portal-canvas') || null,
-      }
+      useEmulator: () => {
+        const wrapperRef = vueRef(null)
+        const captureStream = vi.fn(() => {
+          const videoTrack = { kind: 'video', readyState: 'live', stop: vi.fn() }
+          return {
+            addTrack: vi.fn(),
+            getTracks: () => [videoTrack],
+          }
+        })
+        const controls = {
+          wrapperRef,
+          boot: vi.fn(async () => {
+            const canvas = document.createElement('canvas')
+            canvas.className = 'portal-canvas'
+            canvas.captureStream = captureStream
+            wrapperRef.value?.append(canvas)
+          }),
+          destroy: vi.fn(async () => {}),
+          saveState: vi.fn(),
+          loadState: vi.fn(),
+          captureAudioStream: vi.fn(() => null),
+          captureStream,
+          toggleFullscreen: vi.fn(),
+          canvas: () => wrapperRef.value?.querySelector('.portal-canvas') || null,
+        }
       harness.emulatorInstances.push(controls)
       return controls
     },
@@ -201,6 +210,7 @@ function createSignal(isHost = false) {
 
 function createRtc() {
   return {
+    setIceServers: vi.fn(),
     sendData: vi.fn(),
     sendControlPulse: vi.fn(async () => true),
     startCall: vi.fn(),
@@ -263,6 +273,294 @@ afterEach(() => {
 })
 
 describe('Player arcade CRT behavior', () => {
+  test('applies TURN servers from welcome before negotiating room peers', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+    const iceServers = [{
+      urls: ['turn:arcade.abcds.de:3478?transport=udp'],
+      username: 'expires:guest-1',
+      credential: 'temporary-credential',
+    }]
+
+    signal.emit('welcome', {
+      peerId: 'guest-1',
+      isHost: false,
+      peers: [],
+      chat: [],
+      iceServers,
+    })
+    await nextTick()
+
+    expect(harness.rtc.setIceServers).toHaveBeenCalledWith(iceServers)
+  })
+
+  test('invites a guest that joins before the host emulator finishes booting', async () => {
+    const runtime = deferred()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockReturnValue(runtime.promise)
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    signal.emit('peer-joined', {
+      peer: { id: 'guest-early', isHost: false, username: 'guest' },
+    })
+    await settlePlayer()
+    expect(harness.rtc.startCall).not.toHaveBeenCalled()
+
+    runtime.resolve({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    await settlePlayer()
+
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+    expect(harness.rtc.startCall).toHaveBeenCalledWith(
+      'guest-early',
+      expect.objectContaining({ getTracks: expect.any(Function) }),
+    )
+  })
+
+  test('signaling close discards stale RTC and decoded guest stream state', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+    const video = wrapper.get('.remote-video')
+    await video.trigger('playing')
+    await nextTick()
+    expect(video.classes()).toContain('stream-visible')
+
+    signal.emit('closed', {})
+    await nextTick()
+
+    expect(harness.rtc.close).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.remote-video').classes()).not.toContain('stream-visible')
+    expect(wrapper.get('.guest-waiting').text()).toContain('重新连接')
+  })
+
+  test('guest failure clears the frozen remote video immediately', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+    const video = wrapper.get('.remote-video')
+    Object.defineProperty(video.element, 'srcObject', {
+      configurable: true,
+      writable: true,
+      value: { id: 'stale-stream' },
+    })
+    await video.trigger('playing')
+    await nextTick()
+    expect(video.classes()).toContain('stream-visible')
+
+    harness.rtcOptions.onPeerFailure('host-1', 'ice-failed')
+    await nextTick()
+
+    expect(video.classes()).not.toContain('stream-visible')
+    expect(video.element.srcObject).toBe(null)
+    expect(wrapper.find('.guest-waiting').exists()).toBe(true)
+  })
+
+  test('an unrelated guest leaving does not blank the active host stream', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+    const video = wrapper.get('.remote-video')
+
+    signal.emit('peer-joined', {
+      peer: { id: 'guest-2', isHost: false, username: 'other guest' },
+    })
+    await video.trigger('playing')
+    await nextTick()
+    expect(video.classes()).toContain('stream-visible')
+
+    signal.emit('peer-left', {
+      peerId: 'guest-2',
+      wasHost: false,
+      reconnecting: false,
+    })
+    await nextTick()
+
+    expect(wrapper.get('.remote-video').classes()).toContain('stream-visible')
+    expect(wrapper.find('.guest-waiting').exists()).toBe(false)
+  })
+
+  test('host re-invites the same guest after signaling reconnects', async () => {
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    const guest = { id: 'guest-reconnect', isHost: false, username: 'guest' }
+    signal.emit('peer-joined', { peer: guest })
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+
+    signal.emit('closed', {})
+    signal.emit('welcome', {
+      peerId: 'host-1',
+      isHost: true,
+      peers: [guest],
+      chat: [],
+      iceServers: [],
+    })
+    await settlePlayer()
+
+    expect(harness.rtc.close).toHaveBeenCalledTimes(1)
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+    expect(harness.rtc.startCall).toHaveBeenLastCalledWith(
+      'guest-reconnect',
+      expect.objectContaining({ getTracks: expect.any(Function) }),
+    )
+  })
+
+  test('host re-invites a failed guest after a bounded backoff', async () => {
+    vi.useFakeTimers()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    const guest = { id: 'guest-failed', isHost: false, username: 'guest' }
+    signal.emit('peer-joined', { peer: guest })
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+
+    harness.rtcOptions.onPeerFailure('guest-failed', 'answer-timeout')
+    await vi.advanceTimersByTimeAsync(249)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+    expect(harness.rtc.startCall).toHaveBeenLastCalledWith(
+      'guest-failed',
+      expect.objectContaining({ getTracks: expect.any(Function) }),
+    )
+  })
+
+  test('backs off repeated local offer delivery failures per guest', async () => {
+    vi.useFakeTimers()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    harness.rtc.startCall.mockResolvedValue(false)
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    signal.emit('peer-joined', {
+      peer: { id: 'guest-undelivered', isHost: false, username: 'guest' },
+    })
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(250)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(250)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(250)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(3)
+    expect(harness.emulatorInstances[0].captureStream).toHaveBeenCalledTimes(1)
+    expect(harness.emulatorInstances[0].captureAudioStream).toHaveBeenCalledTimes(1)
+  })
+
+  test('stops retrying a guest after the bounded reconnect budget', async () => {
+    vi.useFakeTimers()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    const signal = createSignal(true)
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+
+    const guest = { id: 'guest-budget', isHost: false, username: 'guest' }
+    signal.emit('peer-joined', { peer: guest })
+    await settlePlayer()
+
+    for (const delayMs of [250, 500, 1_000, 2_000, 4_000]) {
+      harness.rtcOptions.onPeerFailure('guest-budget', 'ice-failed')
+      await vi.advanceTimersByTimeAsync(delayMs)
+      await settlePlayer()
+    }
+    const callsAfterBudget = harness.rtc.startCall.mock.calls.length
+
+    harness.rtcOptions.onPeerFailure('guest-budget', 'ice-failed')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await settlePlayer()
+
+    expect(callsAfterBudget).toBe(6)
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(callsAfterBudget)
+    expect(wrapper.get('.player-bar').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  test('resets a guest reconnect budget after the peer becomes connected', async () => {
+    vi.useFakeTimers()
+    configureGuestRoom()
+    harness.api.romBuild.mockResolvedValue({ build: makeBuild('fbneo') })
+    harness.resolveBuildArtifacts.mockResolvedValue({
+      rom: [{ fileName: 'game.zip', fileContent: new Uint8Array([1, 2, 3]) }],
+      bios: [],
+    })
+    const signal = createSignal(true)
+    harness.signal = signal
+    mountPlayer()
+    await settlePlayer()
+
+    const guest = { id: 'guest-reset', isHost: false, username: 'guest' }
+    signal.emit('peer-joined', { peer: guest })
+    await settlePlayer()
+
+    harness.rtcOptions.onPeerFailure('guest-reset', 'ice-failed')
+    await vi.advanceTimersByTimeAsync(250)
+    await settlePlayer()
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(2)
+
+    harness.rtcOptions.onStateChange('connected', 'guest-reset')
+    harness.rtcOptions.onPeerFailure('guest-reset', 'ice-failed')
+    await vi.advanceTimersByTimeAsync(250)
+    await settlePlayer()
+
+    expect(harness.rtc.startCall).toHaveBeenCalledTimes(3)
+  })
+
   test('shows the catalog Chinese title and exact English title in the player toolbar', async () => {
     const rom = makeRom()
     rom.title = "The King of Fighters '97 (NGM-2320)"

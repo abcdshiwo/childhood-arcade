@@ -224,6 +224,15 @@ const signalMe = ref(null)
 const signalPeers = reactive({})
 const signalChat = ref([])
 const roomInfo = ref(null)
+const pendingGuestIds = new Set()
+const MAX_PENDING_GUESTS = 256
+const MAX_GUEST_RECONNECT_ATTEMPTS = 5
+const GUEST_RECONNECT_BASE_MS = 250
+const guestReconnectAttempts = new Map()
+const guestReconnectTimers = new Map()
+let drainingGuestInvites = false
+let hostCaptureStream = null
+let hostCaptureCanvas = null
 const isHostMode = computed(() => isRoomMode && !!signalMe.value?.isHost)
 const isGuestMode = computed(() => isRoomMode && signalMe.value && !signalMe.value.isHost)
 const canGuestPlay = computed(() => roomInfo.value?.allowPlay !== false)
@@ -381,7 +390,10 @@ async function resolveRuntimeArtifacts() {
 // the ROM file locally — in room mode we defer the ROM fetch until the
 // `welcome` frame confirms we're the host (signalMe arrives). This also keeps
 // anonymous spectators from hitting the auth-gated build file endpoint.
-watch([romMeta, signalMe], () => {
+// A reconnect assigns a fresh peerId to signalMe but does not change the
+// room role. Only a ROM change or an actual host/guest role change should
+// invalidate the emulator runtime.
+watch([romMeta, () => signalMe.value?.isHost], () => {
   artifactGeneration.invalidate()
   rom.value = null
   bios.value = []
@@ -408,7 +420,9 @@ function onBooted() {
   booted.value = true
   loadingSlow.value = false
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }
+  drainPendingGuestInvites()
 }
+
 function reloadPage() { window.location.reload() }
 const localizedRom = computed(() => {
   const meta = romMeta.value
@@ -434,6 +448,8 @@ watch(() => signalMe.value?.isHost, (isHost, wasHost) => {
   }
   if (isHost && !wasHost) {
     freezeBootMappings()
+  } else if (!isHost) {
+    disposeHostCaptureStream()
   }
 }, { flush: 'sync' })
 watch(authLoading, (loading) => {
@@ -718,7 +734,21 @@ function setupRoom() {
       if (!isHostMode.value || !canGuestPlay.value || !booted.value || !isArcade.value) return
       startMappedPulse('p2', player2KeyMap.value, message?.button)
     },
-    onStateChange: (s) => {
+    onPeerFailure: (peerId) => {
+      if (signalMe.value?.isHost && signalPeers[peerId]) {
+        pendingGuestIds.delete(peerId)
+        releaseMappedPulses('p2')
+        connectionStatus.value = '连接中断，正在重试…'
+        scheduleGuestReconnect(peerId)
+      } else if (!signalMe.value?.isHost) {
+        controlsChannelOpen.value = false
+        clearGuestControlLocks()
+        clearRemoteStream()
+        connectionStatus.value = '连接中断，等待主机重连…'
+      }
+    },
+    onStateChange: (s, peerId) => {
+      if (s === 'connected' && isHostMode.value && peerId) clearGuestReconnect(peerId)
       if (s === 'controls:open') controlsChannelOpen.value = true
       if (
         s === 'controls:close'
@@ -742,6 +772,7 @@ function setupRoom() {
   })
 
   signal.on('welcome', (msg) => {
+    rtc.setIceServers?.(msg.iceServers)
     signalMe.value = { peerId: msg.peerId, isHost: msg.isHost }
     for (const p of (msg.peers || [])) signalPeers[p.id] = p
     if (msg.chat) signalChat.value.push(...msg.chat)
@@ -751,36 +782,40 @@ function setupRoom() {
     // each known guest so they get a fresh offer.
     if (msg.isHost) {
       for (const p of (msg.peers || [])) {
-        if (!p.isHost && p.id !== msg.peerId) hostInviteGuest(p.id)
+        if (!p.isHost && p.id !== msg.peerId) queueGuestInvite(p.id)
       }
     }
   })
   signal.on('peer-joined', (msg) => {
     signalPeers[msg.peer.id] = msg.peer
     if (signalMe.value?.isHost && msg.peer && !msg.peer.isHost) {
-      hostInviteGuest(msg.peer.id)
+      queueGuestInvite(msg.peer.id)
     }
   })
   signal.on('peer-left', (msg) => {
+    clearGuestReconnect(msg.peerId)
+    pendingGuestIds.delete(msg.peerId)
     delete signalPeers[msg.peerId]
     rtc?.closePeer(msg.peerId)
-    controlsChannelOpen.value = false
-    clearGuestControlLocks()
-    releaseMappedPulses('p2')
-    // Clear the guest's video since the stream is dead either way.
-    remoteStreamPlaying.value = false
-    remoteStreamActive.value = false
-    if (msg.wasHost && !signalMe.value?.isHost) {
+    const lostHost = msg.wasHost && !signalMe.value?.isHost
+    if (lostHost) {
+      controlsChannelOpen.value = false
+      clearGuestControlLocks()
+      releaseMappedPulses('p2')
+      clearRemoteStream()
       showToast(msg.reconnecting ? '主机重连中…' : '房主已离开')
       connectionStatus.value = msg.reconnecting ? '等待主机回来…' : '主机已离开'
+    } else if (signalMe.value?.isHost) {
+      // A departing guest may have left a P2 key held down.
+      releaseMappedPulses('p2')
     }
   })
   signal.on('chat', (msg) => {
     signalChat.value.push({ from: msg.from, fromName: msg.fromName, text: msg.text, at: msg.at })
   })
-  signal.on('offer',  async (msg) => { await rtc.handleOffer(msg.from, msg.sdp) })
-  signal.on('answer', async (msg) => { await rtc.handleAnswer(msg.from, msg.sdp) })
-  signal.on('ice',    async (msg) => { await rtc.handleIce(msg.from, msg.candidate) })
+  signal.on('offer',  async (msg) => { await rtc.handleOffer(msg.from, msg.sdp, msg.negotiationId) })
+  signal.on('answer', async (msg) => { await rtc.handleAnswer(msg.from, msg.sdp, msg.negotiationId) })
+  signal.on('ice',    async (msg) => { await rtc.handleIce(msg.from, msg.candidate, msg.negotiationId) })
   signal.on('room-closed', () => {
     toastText.value = '房间已关闭'
     setTimeout(() => router.push('/rooms'), 1500)
@@ -796,6 +831,11 @@ function setupRoom() {
   signal.on('closed', () => {
     signalConnected.value = false
     controlsChannelOpen.value = false
+    pendingGuestIds.clear()
+    clearAllGuestReconnects()
+    rtc?.close()
+    clearRemoteStream()
+    connectionStatus.value = '信令断开，正在重新连接…'
     clearGuestControlLocks()
     releaseMappedPulses('p2')
   })
@@ -804,41 +844,118 @@ function setupRoom() {
   watch(signal.connected, (v) => { signalConnected.value = v })
 }
 
+function clearRemoteStream() {
+  remoteStreamPlaying.value = false
+  remoteStreamActive.value = false
+  const video = remoteVideoRef.value
+  if (!video) return
+  try { video.pause?.() } catch {}
+  try { video.srcObject = null } catch {}
+}
+
+function disposeHostCaptureStream() {
+  try { hostCaptureStream?.getTracks?.().forEach((track) => track.stop?.()) } catch {}
+  hostCaptureStream = null
+  hostCaptureCanvas = null
+}
+
+function clearGuestReconnect(peerId) {
+  const timer = guestReconnectTimers.get(peerId)
+  if (timer) clearTimeout(timer)
+  guestReconnectTimers.delete(peerId)
+  guestReconnectAttempts.delete(peerId)
+}
+
+function clearAllGuestReconnects() {
+  for (const timer of guestReconnectTimers.values()) clearTimeout(timer)
+  guestReconnectTimers.clear()
+  guestReconnectAttempts.clear()
+}
+
+function scheduleGuestReconnect(peerId) {
+  if (
+    !peerId
+    || !isHostMode.value
+    || !signalPeers[peerId]
+    || guestReconnectTimers.has(peerId)
+  ) return
+
+  const attempt = (guestReconnectAttempts.get(peerId) || 0) + 1
+  if (attempt > MAX_GUEST_RECONNECT_ATTEMPTS) {
+    connectionStatus.value = '连接失败，请让玩家重新进入房间'
+    return
+  }
+  guestReconnectAttempts.set(peerId, attempt)
+  const delay = Math.min(4_000, GUEST_RECONNECT_BASE_MS * (2 ** (attempt - 1)))
+  const timer = setTimeout(() => {
+    guestReconnectTimers.delete(peerId)
+    if (!isHostMode.value || !signalPeers[peerId]) return
+    queueGuestInvite(peerId)
+  }, delay)
+  guestReconnectTimers.set(peerId, timer)
+}
+
+function queueGuestInvite(peerId) {
+  if (!peerId || pendingGuestIds.has(peerId)) return
+  if (pendingGuestIds.size >= MAX_PENDING_GUESTS) return
+  pendingGuestIds.add(peerId)
+  drainPendingGuestInvites()
+}
+
+async function drainPendingGuestInvites() {
+  if (drainingGuestInvites || !booted.value || !isHostMode.value) return
+  drainingGuestInvites = true
+  try {
+    for (const peerId of pendingGuestIds) {
+      const started = await hostInviteGuest(peerId)
+      pendingGuestIds.delete(peerId)
+      if (!started) scheduleGuestReconnect(peerId)
+    }
+  } finally {
+    drainingGuestInvites = false
+    if (pendingGuestIds.size > 0) queueMicrotask(drainPendingGuestInvites)
+  }
+}
+
 // -- Host: capture canvas + audio, start an RTCPeerConnection to the guest --
 async function hostInviteGuest(peerId) {
   await nextTick()
+  if (!booted.value || !isHostMode.value) return false
   const portal = portalRef.value
-  if (!portal) {
-    console.warn('[host] no portalRef, cannot invite', peerId)
-    return
-  }
+  const canvas = portal?.canvas
+  if (!canvas?.captureStream) return false
 
-  // Wait for the emulator canvas to exist + be producing frames.
-  // FBNeo + neogeo BIOS can take 15 s on a cold CDN fetch — budget 20 s.
-  let canvas = null
-  for (let i = 0; i < 134 && !canvas; i++) {
-    canvas = portal.canvas
-    if (canvas?.captureStream) break
-    canvas = null
-    await new Promise((r) => setTimeout(r, 150))
+  let stream
+  try {
+    const tracks = hostCaptureStream?.getTracks?.() || []
+    const tracksLive = hostCaptureStream
+      && hostCaptureCanvas === canvas
+      && tracks.some((track) => track?.kind === 'video' && track?.readyState !== 'ended')
+    if (!tracksLive) {
+      try { hostCaptureStream?.getTracks?.().forEach((track) => track.stop?.()) } catch {}
+      hostCaptureStream = canvas.captureStream(60)
+      hostCaptureCanvas = canvas
+      try {
+        const audioStream = portal.captureAudioStream?.()
+        for (const track of audioStream?.getAudioTracks?.() || []) hostCaptureStream.addTrack(track)
+      } catch (err) {
+        console.warn('[host] audio capture failed, proceeding video-only', err)
+      }
+    }
+    stream = hostCaptureStream
+    if (!stream) return false
+  } catch (err) {
+    console.warn('[host] canvas capture failed, retaining invite', err)
+    return false
   }
-  if (!canvas) {
-    console.warn('[host] canvas still not ready after 20s, giving up on', peerId)
-    return
-  }
-
-  const stream = canvas.captureStream(60)
 
   try {
-    const audioStream = portal.captureAudioStream?.()
-    if (audioStream) {
-      for (const t of audioStream.getAudioTracks()) stream.addTrack(t)
-    }
+    const started = await rtc.startCall(peerId, stream)
+    return started !== false
   } catch (err) {
-    console.warn('[host] audio capture failed, proceeding video-only', err)
+    console.warn('[host] WebRTC offer failed, retaining invite', err)
+    return false
   }
-
-  rtc.startCall(peerId, stream)
 }
 
 // -- Host: convert guest-sent retropad button into the corresponding P2 key
@@ -878,6 +995,9 @@ watch(() => props.id, (now, prev) => {
   releaseMappedPulses()
   clearGuestControlLocks()
   controlsChannelOpen.value = false
+  pendingGuestIds.clear()
+  clearAllGuestReconnects()
+  disposeHostCaptureStream()
   freezeBootMappings()
   romMeta.value = null
   siblings.value = []
@@ -911,6 +1031,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', guestKeyHandler, true)
   document.removeEventListener('keyup', guestKeyHandler, true)
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }
+  clearAllGuestReconnects()
+  disposeHostCaptureStream()
   try { rtc?.close() } catch {}
   try { signal?.close() } catch {}
 })
