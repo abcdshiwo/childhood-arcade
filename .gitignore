@@ -13,6 +13,7 @@ __pycache__/
 # can seed default BIOS files and emulator cores into a fresh /data volume
 # on first boot.
 data/app.db*
+data/library-assets/
 data/uploads/
 data/saves/
 data/roms/

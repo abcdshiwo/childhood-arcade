@@ -2,7 +2,7 @@
 set -e
 
 # Ensure data directories exist
-mkdir -p /data /data/uploads /data/bios /data/saves /data/cores
+mkdir -p /data /data/library-assets /data/uploads /data/bios /data/saves /data/cores
 
 # Seed BIOS files from the image into the mounted volume on first boot. We
 # iterate every platform subdir under /opt/bios-seed so new platforms (added

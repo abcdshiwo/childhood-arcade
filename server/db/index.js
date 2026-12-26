@@ -4,7 +4,9 @@ import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import bcrypt from 'bcryptjs'
 import * as schema from './schema.js'
+import { bootstrapFreshDatabaseIfEmpty } from './fresh-bootstrap.js'
 import { prepareDatabaseForRuntime } from './migration-runner.js'
+import { seedBuiltinCores } from '../services/core-seed.js'
 
 const DB_PATH = process.env.DB_PATH || 'data/app.db'
 mkdirSync(dirname(DB_PATH), { recursive: true })
@@ -16,8 +18,13 @@ sqlite.pragma('foreign_keys = ON')
 export const db = drizzle(sqlite, { schema, casing: 'snake_case' })
 
 export function runMigrations() {
+  bootstrapFreshDatabaseIfEmpty(sqlite)
   prepareDatabaseForRuntime(sqlite)
   seedAdminUser()
+  const seeded = seedBuiltinCores(sqlite)
+  if (seeded.seededCores.length > 0) {
+    console.log(`[db] seeded ${seeded.seededCores.length} builtin emulator cores`)
+  }
 }
 
 function seedAdminUser() {

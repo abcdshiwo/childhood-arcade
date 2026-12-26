@@ -22,7 +22,9 @@ ARG NPM_REGISTRY
 ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY \
     NODE_ENV=production \
     PORT=3000 \
+    COOKIE_SECURE=auto \
     DB_PATH=/data/app.db \
+    LIBRARY_ASSET_ROOT=/data/library-assets \
     UPLOADS_DIR=/data/uploads \
     BIOS_DIR=/data/bios \
     SAVES_DIR=/data/saves \

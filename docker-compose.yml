@@ -9,6 +9,8 @@ services:
     environment:
       # 100MB default upload cap
       MAX_UPLOAD_BYTES: "104857600"
+      # Session cookie Secure mode: auto (default) | true | false
+      COOKIE_SECURE: "auto"
       # First-boot admin defaults to admin / admin123 — change it immediately
       # after the first login via the profile menu.
       # ADMIN_USERNAME: admin
