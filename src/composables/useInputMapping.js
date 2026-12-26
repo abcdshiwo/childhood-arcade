@@ -1,9 +1,13 @@
-// User-customizable keyboard + gamepad mapping per virtual retropad button.
+// User-customizable keyboard + gamepad mapping per virtual retropad button
+// across 1P..4P local players, with exclusive physical gamepad slot assignment.
 // Stored in localStorage, keyed by user id (guests share a single 'guest' slot).
-// Drives VirtualGamepad/useGamepads dispatch and the InputSettings UI.
 
 import { ref, computed, watch } from 'vue'
 import { useAuth } from './useAuth.js'
+
+export const PLAYER_IDS = Object.freeze([1, 2, 3, 4])
+export const UNASSIGNED_JOYPAD_INDEX = 99
+const VALID_PAD_INDICES = new Set([0, 1, 2, 3])
 
 export const BUTTON_DEFS = [
   { key: 'up',     label: '上',      group: 'dpad' },
@@ -22,13 +26,44 @@ export const BUTTON_DEFS = [
   { key: 'select', label: 'Select',  group: 'system' },
 ]
 
-const DEFAULT_KEYBOARD = {
+export const DEFAULT_KEYBOARD = Object.freeze({
   up: 'w', down: 's', left: 'a', right: 'd',
   a: 'k', b: 'j',
   x: 'i', y: 'u',
   l: 'q', r: 'e',
   l2: 'z', r2: 'c',
   start: 'enter', select: 'num1',
+})
+
+export const DEFAULT_PLAYER2_KEYBOARD = Object.freeze({
+  up: 'up', down: 'down', left: 'left', right: 'right',
+  a: 'keypad1', b: 'keypad2',
+  x: 'keypad5', y: 'keypad4',
+  l: 'keypad7', r: 'keypad9',
+  l2: 'keypad0', r2: 'keypad3',
+  start: 'multiply', select: 'divide',
+})
+
+export const EMPTY_KEYBOARD = Object.freeze(
+  Object.fromEntries(BUTTON_DEFS.map(({ key }) => [key, ''])),
+)
+
+// numeric values are W3C Gamepad button indexes (Xbox layout).
+export const DEFAULT_GAMEPAD = Object.freeze({
+  a: 1, b: 0, x: 3, y: 2,
+  l: 4, r: 5, l2: 6, r2: 7,
+  select: 8, start: 9,
+  up: 12, down: 13, left: 14, right: 15,
+})
+
+function defaultKeyboardForPlayer(player) {
+  if (player === 1) return { ...DEFAULT_KEYBOARD }
+  if (player === 2) return { ...DEFAULT_PLAYER2_KEYBOARD }
+  return { ...EMPTY_KEYBOARD }
+}
+
+function defaultPadIndexForPlayer(player) {
+  return VALID_PAD_INDICES.has(player - 1) ? player - 1 : null
 }
 
 // RetroArch names the top-row number keys num0..num9. Browser KeyboardEvent
@@ -37,6 +72,7 @@ const DEFAULT_KEYBOARD = {
 export function normalizeKeyboardKey(rawKey, code = '', location = 0) {
   const key = String(rawKey ?? '')
   const eventCode = String(code ?? '')
+  if (!key && !eventCode) return ''
 
   const digitCode = eventCode.match(/^Digit([0-9])$/)
   if (digitCode) return `num${digitCode[1]}`
@@ -67,16 +103,33 @@ export function normalizeKeyboardKey(rawKey, code = '', location = 0) {
 
 export function normalizeKeyboardMapping(keyboard = {}) {
   return Object.fromEntries(
-    Object.entries(keyboard).map(([button, key]) => [button, normalizeKeyboardKey(key)]),
+    Object.entries(keyboard).map(([button, key]) => [
+      button,
+      key === '' || key == null ? '' : normalizeKeyboardKey(key),
+    ]),
   )
 }
 
+const SPECIAL_KEY_LABELS = Object.freeze({
+  up: '↑',
+  down: '↓',
+  left: '←',
+  right: '→',
+  multiply: '小键盘 *',
+  divide: '小键盘 /',
+  add: '小键盘 +',
+  subtract: '小键盘 -',
+})
+
 export function keyboardKeyLabel(key) {
+  if (!key) return ''
   const normalized = normalizeKeyboardKey(key)
+  if (!normalized) return ''
   const digit = normalized.match(/^num([0-9])$/)
   if (digit) return digit[1]
   const keypad = normalized.match(/^keypad([0-9])$/)
   if (keypad) return `小键盘 ${keypad[1]}`
+  if (SPECIAL_KEY_LABELS[normalized]) return SPECIAL_KEY_LABELS[normalized]
   return normalized
 }
 
@@ -179,11 +232,9 @@ export function buildPlayer2KeyMap(player1Keyboard = {}) {
   return Object.fromEntries(P2_BUTTONS.map((button, index) => [button, available[index]]))
 }
 
-// Default export retained for tests and non-custom callers. Player.vue builds
-// a room-specific map from the host's current P1 keyboard settings.
 export const P2_KEY_MAP = buildPlayer2KeyMap(DEFAULT_KEYBOARD)
 
-// RetroArch config fragment for P2 using an already collision-free key map.
+// RetroArch config fragment for Netplay P2 using an already collision-free key map.
 export function buildPlayer2RetroarchConfig(keyMap = P2_KEY_MAP) {
   const cfg = {}
   for (const [btn, key] of Object.entries(keyMap)) {
@@ -192,12 +243,72 @@ export function buildPlayer2RetroarchConfig(keyMap = P2_KEY_MAP) {
   return cfg
 }
 
-// numeric values are W3C Gamepad button indexes (Xbox layout).
-const DEFAULT_GAMEPAD = {
-  a: 1, b: 0, x: 3, y: 2,
-  l: 4, r: 5, l2: 6, r2: 7,
-  select: 8, start: 9,
-  up: 12, down: 13, left: 14, right: 15,
+export function normalizeStoredMapping(stored = null) {
+  const rawPlayers = stored?.players && typeof stored.players === 'object' ? stored.players : {}
+  const usedPadIndices = new Set()
+  const players = {}
+
+  for (const player of PLAYER_IDS) {
+    const rawPlayer = rawPlayers[player] || rawPlayers[String(player)] || {}
+    const legacyKb = player === 1 && !rawPlayers[1] && !rawPlayers['1'] ? stored?.keyboard : null
+    const legacyGp = player === 1 && !rawPlayers[1] && !rawPlayers['1'] ? stored?.gamepad : null
+
+    const keyboard = normalizeKeyboardMapping({
+      ...defaultKeyboardForPlayer(player),
+      ...(legacyKb || {}),
+      ...(rawPlayer.keyboard || {}),
+    })
+    const gamepad = {
+      ...DEFAULT_GAMEPAD,
+      ...(legacyGp || {}),
+      ...(rawPlayer.gamepad || {}),
+    }
+
+    let padIndex
+    if ('padIndex' in rawPlayer) {
+      padIndex = VALID_PAD_INDICES.has(rawPlayer.padIndex) ? rawPlayer.padIndex : null
+    } else {
+      padIndex = defaultPadIndexForPlayer(player)
+    }
+    if (padIndex !== null) {
+      if (usedPadIndices.has(padIndex)) padIndex = null
+      else usedPadIndices.add(padIndex)
+    }
+
+    players[player] = { keyboard, gamepad, padIndex }
+  }
+
+  return {
+    keyboard: { ...players[1].keyboard },
+    gamepad: { ...players[1].gamepad },
+    players,
+  }
+}
+
+export function buildMultiPlayerRetroarchConfig(players = {}) {
+  const cfg = {
+    input_max_users: 4,
+  }
+  for (const player of PLAYER_IDS) {
+    const pCfg = players[player] || {
+      keyboard: defaultKeyboardForPlayer(player),
+      gamepad: DEFAULT_GAMEPAD,
+      padIndex: defaultPadIndexForPlayer(player),
+    }
+    cfg[`input_player${player}_joypad_index`] = VALID_PAD_INDICES.has(pCfg.padIndex)
+      ? pCfg.padIndex
+      : UNASSIGNED_JOYPAD_INDEX
+
+    for (const { key } of BUTTON_DEFS) {
+      const kbKey = pCfg.keyboard?.[key]
+      cfg[`input_player${player}_${key}`] = kbKey || 'nul'
+      const gpBtn = pCfg.gamepad?.[key]
+      if (typeof gpBtn === 'number') {
+        cfg[`input_player${player}_${key}_btn`] = gpBtn
+      }
+    }
+  }
+  return cfg
 }
 
 function storageKey(userId) { return `input-mapping:${userId || 'guest'}` }
@@ -209,22 +320,31 @@ function loadMapping(userId) {
     return JSON.parse(raw)
   } catch { return null }
 }
-function saveMapping(userId, mapping) {
+
+function saveMapping(userId, nextMapping) {
   try {
-    localStorage?.setItem?.(storageKey(userId), JSON.stringify(mapping))
+    localStorage?.setItem?.(storageKey(userId), JSON.stringify(nextMapping))
   } catch {}
 }
 
-const mapping = ref({ keyboard: { ...DEFAULT_KEYBOARD }, gamepad: { ...DEFAULT_GAMEPAD } })
+function syncTopLevelAliases(players) {
+  return {
+    keyboard: { ...players[1].keyboard },
+    gamepad: { ...players[1].gamepad },
+    players,
+  }
+}
+
+const mapping = ref(normalizeStoredMapping(null))
 let loaded = false
 export const USER_MAPPING_WATCH_OPTIONS = Object.freeze({ flush: 'sync' })
 
 function refreshForUser(userId) {
-  const stored = loadMapping(userId)
-  mapping.value = {
-    keyboard: normalizeKeyboardMapping({ ...DEFAULT_KEYBOARD, ...(stored?.keyboard || {}) }),
-    gamepad:  { ...DEFAULT_GAMEPAD,  ...(stored?.gamepad  || {}) },
-  }
+  mapping.value = normalizeStoredMapping(loadMapping(userId))
+}
+
+function validPlayer(player) {
+  return PLAYER_IDS.includes(player) ? player : 1
 }
 
 export function useInputMapping() {
@@ -233,47 +353,115 @@ export function useInputMapping() {
   if (!loaded) {
     loaded = true
     refreshForUser(user.value?.id)
-    // Auth sets user.value before it clears loading. A synchronous watcher
-    // guarantees Player sees the authenticated user's saved mapping when it
-    // unlocks emulator mounting after /api/auth/me finishes.
     watch(() => user.value?.id, (id) => refreshForUser(id), USER_MAPPING_WATCH_OPTIONS)
   }
 
-  function setKeyboard(btn, key) {
-    mapping.value = {
-      ...mapping.value,
-      keyboard: { ...mapping.value.keyboard, [btn]: normalizeKeyboardKey(key) },
-    }
-    saveMapping(user.value?.id, mapping.value)
-  }
-  function setGamepad(btn, idx) {
-    mapping.value = { ...mapping.value, gamepad: { ...mapping.value.gamepad, [btn]: idx } }
-    saveMapping(user.value?.id, mapping.value)
-  }
-  function resetKeyboard() {
-    mapping.value = { ...mapping.value, keyboard: { ...DEFAULT_KEYBOARD } }
-    saveMapping(user.value?.id, mapping.value)
-  }
-  function resetGamepad() {
-    mapping.value = { ...mapping.value, gamepad: { ...DEFAULT_GAMEPAD } }
+  function commitPlayers(nextPlayers) {
+    mapping.value = syncTopLevelAliases(nextPlayers)
     saveMapping(user.value?.id, mapping.value)
   }
 
-  // Retroarch-style input config for player 1 derived from the current mapping.
-  const retroarchConfig = computed(() => {
-    const cfg = {}
-    for (const { key } of BUTTON_DEFS) {
-      cfg[`input_player1_${key}`] = mapping.value.keyboard[key] || 'nul'
-      const gp = mapping.value.gamepad[key]
-      if (typeof gp === 'number') cfg[`input_player1_${key}_btn`] = gp
+  function setKeyboard(btn, key, player = 1) {
+    const p = validPlayer(player)
+    const current = mapping.value.players[p]
+    const normalizedKey = key === '' || key == null ? '' : normalizeKeyboardKey(key)
+    commitPlayers({
+      ...mapping.value.players,
+      [p]: {
+        ...current,
+        keyboard: { ...current.keyboard, [btn]: normalizedKey },
+      },
+    })
+  }
+
+  function clearKeyboardKey(btn, player = 1) {
+    setKeyboard(btn, '', player)
+  }
+
+  function setGamepad(btn, idx, player = 1) {
+    const p = validPlayer(player)
+    const current = mapping.value.players[p]
+    commitPlayers({
+      ...mapping.value.players,
+      [p]: {
+        ...current,
+        gamepad: { ...current.gamepad, [btn]: idx },
+      },
+    })
+  }
+
+  function setPlayerPadIndex(player, padIndex) {
+    const p = validPlayer(player)
+    const normalizedPad = VALID_PAD_INDICES.has(padIndex) ? padIndex : null
+    const nextPlayers = {}
+    for (const id of PLAYER_IDS) {
+      const existing = mapping.value.players[id]
+      if (id === p) {
+        nextPlayers[id] = { ...existing, padIndex: normalizedPad }
+      } else if (normalizedPad !== null && existing.padIndex === normalizedPad) {
+        nextPlayers[id] = { ...existing, padIndex: null }
+      } else {
+        nextPlayers[id] = { ...existing }
+      }
     }
-    return cfg
-  })
+    commitPlayers(nextPlayers)
+  }
+
+  function applySplitKeyboardGamepadPreset() {
+    const nextPlayers = {}
+    for (const id of PLAYER_IDS) {
+      const existing = mapping.value.players[id]
+      if (id === 1) {
+        nextPlayers[1] = { ...existing, padIndex: null }
+      } else if (id === 2) {
+        nextPlayers[2] = { ...existing, padIndex: 0 }
+      } else {
+        nextPlayers[id] = {
+          ...existing,
+          padIndex: existing.padIndex === 0 ? null : existing.padIndex,
+        }
+      }
+    }
+    commitPlayers(nextPlayers)
+  }
+
+  function resetKeyboard(player = 1) {
+    const p = validPlayer(player)
+    const current = mapping.value.players[p]
+    commitPlayers({
+      ...mapping.value.players,
+      [p]: {
+        ...current,
+        keyboard: defaultKeyboardForPlayer(p),
+      },
+    })
+  }
+
+  function resetGamepad(player = 1) {
+    const p = validPlayer(player)
+    const current = mapping.value.players[p]
+    commitPlayers({
+      ...mapping.value.players,
+      [p]: {
+        ...current,
+        gamepad: { ...DEFAULT_GAMEPAD },
+      },
+    })
+  }
+
+  const retroarchConfig = computed(() =>
+    buildMultiPlayerRetroarchConfig(mapping.value.players),
+  )
 
   return {
     mapping: computed(() => mapping.value),
     retroarchConfig,
-    setKeyboard, setGamepad,
-    resetKeyboard, resetGamepad,
+    setKeyboard,
+    clearKeyboardKey,
+    setGamepad,
+    setPlayerPadIndex,
+    applySplitKeyboardGamepadPreset,
+    resetKeyboard,
+    resetGamepad,
   }
 }
