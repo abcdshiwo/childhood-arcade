@@ -95,8 +95,22 @@ function readCookie(c) {
   }
   return null
 }
+export function shouldUseSecureCookie(c, env = process.env) {
+  const mode = String(env.COOKIE_SECURE ?? 'auto').trim().toLowerCase()
+  if (mode === 'true' || mode === '1') return true
+  if (mode === 'false' || mode === '0') return false
+
+  const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  if (forwardedProto) return forwardedProto === 'https'
+
+  try {
+    return new URL(c.req.url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 function setCookie(c, token, expiresAt) {
-  const isProd = process.env.NODE_ENV === 'production'
   const maxAge = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
   const attrs = [
     `${COOKIE_NAME}=${token}`,
@@ -105,11 +119,13 @@ function setCookie(c, token, expiresAt) {
     'SameSite=Lax',
     `Max-Age=${maxAge}`,
   ]
-  if (isProd) attrs.push('Secure')
+  if (shouldUseSecureCookie(c)) attrs.push('Secure')
   c.header('Set-Cookie', attrs.join('; '))
 }
 function clearCookie(c) {
-  c.header('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`)
+  const attrs = [`${COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0']
+  if (shouldUseSecureCookie(c)) attrs.push('Secure')
+  c.header('Set-Cookie', attrs.join('; '))
 }
 
 // Periodic expired-session cleanup (call opportunistically)
