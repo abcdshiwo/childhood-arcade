@@ -87,6 +87,17 @@
         </button>
 
         <button
+          v-if="canSetCover"
+          type="button"
+          class="cp-item"
+          data-testid="ctrl-set-cover"
+          :disabled="settingCover"
+          @click="$emit('set-cover')"
+        >
+          <span>{{ settingCover ? '正在截取封面…' : '设为游戏封面' }}</span>
+        </button>
+
+        <button
           v-if="canControlEmulation"
           type="button"
           class="cp-item cp-item-danger"
@@ -113,6 +124,8 @@ const props = defineProps({
   canControlEmulation: { type: Boolean, default: true },
   canFastForward: { type: Boolean, default: true },
   showLocalArcadeMultiplayer: { type: Boolean, default: false },
+  canSetCover: { type: Boolean, default: false },
+  settingCover: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -124,6 +137,7 @@ const emit = defineEmits([
   'reset-game',
   'show-keymap-hint',
   'arcade-player-control',
+  'set-cover',
 ])
 
 const resetArmed = ref(false)

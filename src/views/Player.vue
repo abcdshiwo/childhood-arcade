@@ -194,6 +194,8 @@
       :can-control-emulation="!isGuestMode && booted"
       :can-fast-forward="!isRoomMode && !isGuestMode && booted"
       :show-local-arcade-multiplayer="isArcade && !isRoomMode && booted"
+      :can-set-cover="canSetCover"
+      :setting-cover="settingCover"
       @close="showControls = false; refocusEmulatorCanvas()"
       @toggle-pause="onTogglePause"
       @toggle-mute="onToggleMute"
@@ -202,6 +204,7 @@
       @reset-game="onResetGame"
       @show-keymap-hint="openKeymapHintFromMenu"
       @arcade-player-control="pressLocalPlayerArcadeControl"
+      @set-cover="onSetCurrentFrameAsCover"
     />
 
     <InputSettings
@@ -257,7 +260,7 @@ const props = defineProps({ id: String })
 const router = useRouter()
 const route = useRoute()
 const { retroarchConfig: inputCfg, mapping } = useInputMapping()
-const { isAuthed, loading: authLoading } = useAuth()
+const { user: authUser, isAuthed, loading: authLoading } = useAuth()
 const player1KeyMap = shallowRef({ ...(mapping.value?.players?.[1]?.keyboard || mapping.value?.keyboard || {}) })
 const player2KeyMap = shallowRef(buildPlayer2KeyMap(player1KeyMap.value))
 const localPlayerKeyMaps = shallowRef(
@@ -280,6 +283,7 @@ const showControls = ref(false)
 const showKeymapHint = ref(false)
 const busySaveSlot = ref(null)
 const applyingInput = ref(false)
+const settingCover = ref(false)
 const toastText = ref('')
 const fatalError = ref(null)
 const romMeta = ref(null)
@@ -823,10 +827,48 @@ function openInputSettings() {
   showInput.value = true
 }
 
+const canSetCover = computed(() => Boolean(
+  isAuthed?.value &&
+  booted.value &&
+  !isGuestMode.value &&
+  romMeta.value?.id &&
+  (
+    authUser?.value?.role === 'admin' ||
+    (authUser?.value?.id != null && romMeta.value?.userId === authUser.value.id)
+  ),
+))
+
 function openKeymapHintFromMenu() {
   showControls.value = false
   scheduleKeymapHint(6000)
   refocusEmulatorCanvas()
+}
+
+async function onSetCurrentFrameAsCover() {
+  if (!canSetCover.value || settingCover.value || !romMeta.value?.id) return
+  settingCover.value = true
+  try {
+    let coverBlob = await portalRef.value?.captureCoverBlob?.()
+    if (!coverBlob) {
+      const bundle = await captureCurrentStateBundle()
+      coverBlob = bundle?.thumbnail ?? null
+    }
+    if (!coverBlob) {
+      showToast('截取当前画面失败')
+      return
+    }
+    const updated = await api.romUploadThumbnail(romMeta.value.id, coverBlob)
+    if (updated && romMeta.value?.id === updated.id) {
+      romMeta.value = { ...romMeta.value, thumbnailUrl: updated.thumbnailUrl, thumbnailMatchKind: updated.thumbnailMatchKind }
+    }
+    showControls.value = false
+    showToast('已将当前画面设为游戏封面')
+  } catch (err) {
+    showToast(err?.message || '设置封面失败')
+  } finally {
+    settingCover.value = false
+    refocusEmulatorCanvas()
+  }
 }
 
 async function captureCurrentStateBundle() {

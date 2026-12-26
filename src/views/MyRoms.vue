@@ -38,7 +38,7 @@
       </div>
       <div v-else class="panel-card rom-table">
         <div class="trow trow-head">
-          <span class="col-check"></span>
+          <span class="col-check">封面</span>
           <span>游戏</span>
           <span>平台</span>
           <span>大小</span>
@@ -47,7 +47,27 @@
           <span class="col-actions">操作</span>
         </div>
         <div v-for="rom in roms" :key="rom.id" class="trow">
-          <span class="col-check"><span class="pdot" :style="{ background: platformColor(rom.platform) }"></span></span>
+          <span class="col-check">
+            <label class="rom-cover-slot" :title="'点击上传/更换 ' + rom.title + ' 的封面图'">
+              <img
+                v-if="rom.thumbnailUrl"
+                :src="rom.thumbnailUrl"
+                :alt="rom.title + ' 封面'"
+                class="rom-cover-img"
+                loading="lazy"
+              />
+              <span v-else class="rom-cover-empty" :style="{ '--pc': platformColor(rom.platform) }">
+                {{ (rom.title || '?').slice(0, 1).toUpperCase() }}
+              </span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                :data-testid="`cover-file-input-${rom.id}`"
+                @change="onCoverSelected(rom, $event)"
+              />
+            </label>
+          </span>
           <div class="col-title">
             <div v-if="editingId === rom.id" class="rt-edit">
               <input
@@ -79,6 +99,15 @@
             </label>
           </div>
           <div class="col-actions">
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-testid="upload-cover-btn"
+              :disabled="uploadingCoverId === rom.id"
+              @click="triggerCoverPicker(rom.id)"
+            >
+              {{ uploadingCoverId === rom.id ? '上传中…' : '封面' }}
+            </button>
             <button class="btn btn-sm" @click="play(rom)">试玩</button>
             <button class="btn btn-sm btn-danger" @click="remove(rom)">删除</button>
           </div>
@@ -155,6 +184,7 @@ const editingId = ref(null)
 const editTitle = ref('')
 const editInput = ref(null)
 const activeTab = ref('active')
+const uploadingCoverId = ref(null)
 
 async function load() {
   loading.value = true
@@ -174,9 +204,40 @@ function onSwitchTrash() {
 }
 
 function openUpload() { showUpload.value = true }
-function onUploaded(r) {
-  roms.value = [r, ...roms.value]
-  showUpload.value = false
+function onUploaded(r, meta = {}) {
+  const existingIdx = roms.value.findIndex((item) => item.id === r?.id)
+  if (existingIdx !== -1) {
+    roms.value.splice(existingIdx, 1, r)
+  } else if (r) {
+    roms.value = [r, ...roms.value]
+  }
+  if (!meta?.keepOpen) {
+    showUpload.value = false
+  }
+}
+
+function triggerCoverPicker(romId) {
+  const input = document.querySelector(`[data-testid="cover-file-input-${romId}"]`)
+  input?.click?.()
+}
+
+async function onCoverSelected(rom, event) {
+  const file = event?.target?.files?.[0]
+  if (event?.target) event.target.value = ''
+  if (!file || !rom?.id) return
+  if (file.size > 5 * 1024 * 1024) {
+    alert('封面图片不能超过 5MB')
+    return
+  }
+  uploadingCoverId.value = rom.id
+  try {
+    const updated = await api.romUploadThumbnail(rom.id, file)
+    Object.assign(rom, updated)
+  } catch (err) {
+    alert(err?.message || '上传封面失败')
+  } finally {
+    uploadingCoverId.value = null
+  }
 }
 
 function canPublishRom(rom) {
@@ -379,12 +440,46 @@ function fmtTime(v) {
 .rom-table { padding: 6px; }
 .trow {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 110px 100px 150px 130px 170px;
-  gap: 16px;
+  grid-template-columns: 56px minmax(0, 1fr) 100px 92px 140px 118px 210px;
+  gap: 14px;
   align-items: center;
-  padding: 14px 16px;
+  padding: 12px 16px;
   border-radius: var(--r-md);
   transition: background var(--t-fast);
+}
+.rom-cover-slot {
+  width: 48px;
+  height: 36px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rom-cover-slot:hover {
+  border-color: var(--accent);
+}
+.rom-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rom-cover-empty {
+  --pc: var(--accent);
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--pc);
+  background: color-mix(in srgb, var(--pc) 14%, transparent);
 }
 .trow.trow-trash {
   grid-template-columns: 40px minmax(0, 1fr) 110px 100px 150px 200px;
