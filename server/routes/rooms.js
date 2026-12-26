@@ -16,7 +16,7 @@ import {
 } from '../db/schema.js'
 import { requireAuth, currentUser } from '../middleware/auth.js'
 import { getSetting } from './settings.js'
-import { isHostOnline } from '../room-hub.js'
+import { getOnlinePeerCount, isHostOnline, setRoomAllowPlay } from '../room-hub.js'
 import { computeCompatibilityStatus } from '../services/build-contract.js'
 import { isManualBuildDetails, publicationMode } from '../services/publication-policy.js'
 
@@ -142,6 +142,7 @@ roomRoutes.get('/', async (c) => {
         hostUsername,
         ...buildExtras({ rom, build, core }),
         hostOnline: isHostOnline(r.code),
+        onlineCount: getOnlinePeerCount(r.code),
       }),
     ),
   })
@@ -168,6 +169,7 @@ roomRoutes.get('/mine', requireAuth, async (c) => {
         hostUsername: me.username,
         ...buildExtras({ rom, build, core }),
         hostOnline: isHostOnline(r.code),
+        onlineCount: getOnlinePeerCount(r.code),
       }),
     ),
   })
@@ -331,9 +333,13 @@ roomRoutes.patch('/:code', requireAuth, async (c) => {
   }
 
   const [updated] = await db.update(rooms).set(patch).where(eq(rooms.code, code)).returning()
+  if ('allowPlay' in patch) {
+    setRoomAllowPlay(code, updated.allowPlay)
+  }
   return c.json(serializeRoom(updated, {
     ...(await detailsForRoom(updated)),
     hostUsername: me.username,
+    onlineCount: getOnlinePeerCount(code),
   }))
 })
 

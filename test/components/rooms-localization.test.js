@@ -93,4 +93,14 @@ describe('Rooms bilingual arcade titles', () => {
     expect(wrapper.get('.room-game-title').text()).toBe('拳皇 97（NGM-2320）')
     expect(wrapper.get('.room-game-title-en').text()).toContain("The King of Fighters '97")
   })
+
+  test('displays live online player count badge when onlineCount > 0', async () => {
+    harness.api.roomsPublic.mockResolvedValue({
+      rooms: [room({ id: 5, onlineCount: 3 })],
+    })
+    const wrapper = mountRooms()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('3 人在线')
+  })
 })

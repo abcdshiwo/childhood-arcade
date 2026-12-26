@@ -19,6 +19,7 @@ const DEFAULT_DISCONNECT_GRACE_MS = 3_000
 const CONTROL_BUTTONS = new Set(['select', 'start'])
 const DEFAULT_CONTROL_ACK_TIMEOUT_MS = 250
 const DEFAULT_CONTROL_MAX_ATTEMPTS = 3
+const DEFAULT_PING_INTERVAL_MS = 2_000
 const INVALID_MESSAGE = Symbol('invalid-message')
 let fallbackControlEpoch = 0
 let negotiationSequence = 0
@@ -105,18 +106,22 @@ export function useWebRTC({
   onRemoteStream,
   onDataMessage,
   onControlPulse,
+  onLatency,
   onStateChange,
   onPeerFailure,
   answerTimeoutMs = DEFAULT_ANSWER_TIMEOUT_MS,
   disconnectGraceMs = DEFAULT_DISCONNECT_GRACE_MS,
   controlAckTimeoutMs = DEFAULT_CONTROL_ACK_TIMEOUT_MS,
   controlMaxAttempts = DEFAULT_CONTROL_MAX_ATTEMPTS,
+  pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
   createControlEpoch = defaultCreateControlEpoch,
 }) {
   const ackTimeoutMs = positiveNumber(controlAckTimeoutMs, DEFAULT_CONTROL_ACK_TIMEOUT_MS)
   const answerWaitMs = positiveNumber(answerTimeoutMs, DEFAULT_ANSWER_TIMEOUT_MS)
   const disconnectWaitMs = positiveNumber(disconnectGraceMs, DEFAULT_DISCONNECT_GRACE_MS)
   const maxControlAttempts = positiveInteger(controlMaxAttempts, DEFAULT_CONTROL_MAX_ATTEMPTS)
+  const rttIntervalMs = positiveNumber(pingIntervalMs, DEFAULT_PING_INTERVAL_MS)
+  const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now())
 
   // peerId → channel state and reliability bookkeeping for that peer.
   const peers = new Map()
@@ -141,6 +146,26 @@ export function useWebRTC({
     if (!entry.disconnectTimer) return
     clearTimeout(entry.disconnectTimer)
     entry.disconnectTimer = null
+  }
+
+  function clearPingTimer(entry) {
+    if (!entry.pingTimer) return
+    clearInterval(entry.pingTimer)
+    entry.pingTimer = null
+  }
+
+  function startPingTimer(entry, dc) {
+    clearPingTimer(entry)
+    if (typeof onLatency !== 'function') return
+    entry.pingTimer = setInterval(() => {
+      if (!isCurrentEntry(entry) || entry.controlsDc !== dc || dc.readyState !== 'open') {
+        clearPingTimer(entry)
+        return
+      }
+      try {
+        dc.send(JSON.stringify({ type: 'ping', ts: nowMs() }))
+      } catch {}
+    }, rttIntervalMs)
   }
 
   function failPeer(entry, reason) {
@@ -281,6 +306,23 @@ export function useWebRTC({
       || Array.isArray(message)
     ) return
 
+    if (message.type === 'ping') {
+      if (Number.isFinite(message.ts) && dc.readyState === 'open') {
+        try { dc.send(JSON.stringify({ type: 'pong', ts: message.ts })) } catch {}
+      }
+      return
+    }
+
+    if (message.type === 'pong') {
+      if (Number.isFinite(message.ts) && typeof onLatency === 'function') {
+        const rttMs = Math.max(1, Math.round(nowMs() - message.ts))
+        if (rttMs <= 60_000) {
+          try { onLatency(rttMs, entry.peerId) } catch {}
+        }
+      }
+      return
+    }
+
     if (message.type === 'control-ack') {
       if (validControlId(message.id)) settleControl(entry, message.id, true)
       return
@@ -316,7 +358,7 @@ export function useWebRTC({
     dc.onmessage = (event) => {
       if (!isCurrentEntry(entry) || entry.inputDc !== dc) return
       const message = parsedMessage(event)
-      if (message !== INVALID_MESSAGE) onDataMessage?.(message)
+      if (message !== INVALID_MESSAGE) onDataMessage?.(message, entry.peerId)
     }
   }
 
@@ -324,11 +366,13 @@ export function useWebRTC({
     dc.onopen = () => {
       if (!isCurrentEntry(entry) || entry.controlsDc !== dc) return
       resetControlSession(entry)
+      startPingTimer(entry, dc)
       onStateChange?.('controls:open')
     }
     dc.onclose = () => {
       if (!isCurrentEntry(entry)) return
       if (entry.controlsDc === dc) {
+        clearPingTimer(entry)
         entry.controlsDc = null
         entry.controlEpoch = null
         entry.controlSequence = 0
@@ -391,6 +435,7 @@ export function useWebRTC({
       iceDrain: null,
       answerTimer: null,
       disconnectTimer: null,
+      pingTimer: null,
       closed: false,
     }
     peers.set(peerId, entry)
@@ -579,6 +624,7 @@ export function useWebRTC({
     entry.remoteDescriptionReady = false
     clearAnswerTimer(entry)
     clearDisconnectTimer(entry)
+    clearPingTimer(entry)
     settleAllControls(entry)
     try { entry.inputDc?.close() } catch {}
     try { entry.controlsDc?.close() } catch {}

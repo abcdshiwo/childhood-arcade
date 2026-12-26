@@ -29,6 +29,7 @@
               <span class="badge" :class="r.isPublic ? 'badge-success' : ''">
                 {{ r.isPublic ? '公开' : '私密' }}
               </span>
+              <span v-if="r.onlineCount > 0" class="badge">{{ r.onlineCount }} 人在线</span>
             </div>
             <div class="row-meta">
               <span class="meta-item">
@@ -80,6 +81,7 @@
                 <span class="dot" :class="{ on: r.hostOnline, off: r.hostOnline === false }"></span>
                 {{ r.hostOnline === false ? '离线' : '在线' }}
               </span>
+              <span v-if="r.onlineCount > 0" class="badge">{{ r.onlineCount }} 人在线</span>
               <span v-if="r.hasPassword" class="badge">需密码</span>
             </div>
             <div class="row-meta">

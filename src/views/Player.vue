@@ -44,6 +44,13 @@
         <button v-if="isRoomMode" class="room-chip" :class="{ active: showRoom }" @click="showRoom = !showRoom" title="房间">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
           <span class="chip-count">{{ Object.keys(signalPeers).length }}</span>
+          <span
+            v-if="primaryRoomPingMs !== null"
+            class="chip-ping"
+            :class="pingQualityClass(primaryRoomPingMs)"
+          >
+            {{ primaryRoomPingMs }}ms
+          </span>
         </button>
       </template>
     </GameOverlay>
@@ -159,12 +166,17 @@
       :code="roomCode"
       :connected="signalConnected"
       :is-host="isHostMode"
-      :allow-play="canGuestPlay"
+      :allow-play="roomAllowPlay"
       :me-peer-id="signalMe?.peerId"
+      :p2-peer-id="p2PeerId"
+      :latencies="peerLatencies"
       :peers="signalPeers"
       :chat="signalChat"
       @close="showRoom = false"
       @send="(t) => signal?.sendChat(t)"
+      @assign-p2="(peerId) => signal?.assignP2?.(peerId)"
+      @claim-p2="() => signal?.claimP2?.()"
+      @release-p2="() => signal?.releaseP2?.()"
     />
 
     <SaveDrawer
@@ -335,8 +347,13 @@ let signal = null
 const signalConnected = ref(false)
 const signalMe = ref(null)
 const signalPeers = reactive({})
+const peerLatencies = reactive({})
 const signalChat = ref([])
 const roomInfo = ref(null)
+const p2PeerId = ref(null)
+const p2SeatManaged = ref(false)
+const liveRoomAllowPlay = ref(null)
+const heldNetplayP2Buttons = new Set()
 const pendingGuestIds = new Set()
 const MAX_PENDING_GUESTS = 256
 const MAX_GUEST_RECONNECT_ATTEMPTS = 5
@@ -348,7 +365,60 @@ let hostCaptureStream = null
 let hostCaptureCanvas = null
 const isHostMode = computed(() => isRoomMode && !!signalMe.value?.isHost)
 const isGuestMode = computed(() => isRoomMode && signalMe.value && !signalMe.value.isHost)
-const canGuestPlay = computed(() => roomInfo.value?.allowPlay !== false)
+const roomAllowPlay = computed(() => {
+  if (liveRoomAllowPlay.value !== null) return Boolean(liveRoomAllowPlay.value)
+  return roomInfo.value?.allowPlay !== false
+})
+const canGuestPlay = computed(() => {
+  if (!roomAllowPlay.value) return false
+  if (isGuestMode.value && p2SeatManaged.value) {
+    return Boolean(p2PeerId.value && p2PeerId.value === signalMe.value?.peerId)
+  }
+  return true
+})
+const primaryRoomPingMs = computed(() => {
+  if (!isRoomMode) return null
+  if (isHostMode.value) {
+    if (p2PeerId.value && Number.isFinite(peerLatencies[p2PeerId.value])) {
+      return Math.round(peerLatencies[p2PeerId.value])
+    }
+    const vals = Object.values(peerLatencies).filter(Number.isFinite)
+    return vals.length ? Math.round(Math.min(...vals)) : null
+  }
+  const hostPeer = Object.values(signalPeers).find((p) => p?.isHost)
+  if (hostPeer && Number.isFinite(peerLatencies[hostPeer.id])) {
+    return Math.round(peerLatencies[hostPeer.id])
+  }
+  const vals = Object.values(peerLatencies).filter(Number.isFinite)
+  return vals.length ? Math.round(vals[0]) : null
+})
+
+function pingQualityClass(ms) {
+  if (ms <= 60) return 'ping-good'
+  if (ms <= 140) return 'ping-fair'
+  return 'ping-poor'
+}
+
+function isAuthorizedP2Sender(fromPeerId) {
+  if (!roomAllowPlay.value) return false
+  if (!p2SeatManaged.value) return true
+  return Boolean(p2PeerId.value && fromPeerId === p2PeerId.value)
+}
+
+function syncRoomSeatFromMessage(msg) {
+  if (!msg || typeof msg !== 'object') return
+  if ('allowPlay' in msg && typeof msg.allowPlay === 'boolean') {
+    liveRoomAllowPlay.value = msg.allowPlay
+  }
+  if ('p2PeerId' in msg) {
+    const prev = p2PeerId.value
+    p2SeatManaged.value = true
+    p2PeerId.value = msg.p2PeerId || null
+    if (prev !== p2PeerId.value && isHostMode.value) {
+      releaseHeldNetplayP2Buttons()
+    }
+  }
+}
 const isArcade = computed(() => romMeta.value?.platform === 'arcade')
 const arcadeControlsEnabled = computed(() => {
   if (!isArcade.value) return false
@@ -359,7 +429,13 @@ const arcadeControlsEnabled = computed(() => {
 watch(canGuestPlay, (allowed) => {
   if (allowed) return
   clearGuestControlLocks()
-  releaseMappedPulses('p2')
+  releaseHeldNetplayP2Buttons()
+})
+
+watch(roomAllowPlay, (allowed) => {
+  if (allowed) return
+  clearGuestControlLocks()
+  releaseHeldNetplayP2Buttons()
 })
 
 watch(isArcade, (arcade) => {
@@ -1295,21 +1371,29 @@ function setupRoom() {
         remoteStreamActive.value = false
       })
     },
-    onDataMessage: (data) => {
-      // Host: re-dispatch guest button as the collision-free P2 key (if allowed)
+    onDataMessage: (data, fromPeerId) => {
+      // Host: re-dispatch guest button as the collision-free P2 key (if authorized 2P seat)
       if (isHostMode.value && data?.type === 'input' && data.button) {
-        if (!canGuestPlay.value) return
+        if (!isAuthorizedP2Sender(fromPeerId)) return
         dispatchP2Button(data.action, data.button)
       }
     },
-    onControlPulse: (message) => {
-      if (!isHostMode.value || !canGuestPlay.value || !booted.value || !isArcade.value) return
+    onControlPulse: (message, fromPeerId) => {
+      if (!isHostMode.value || !isAuthorizedP2Sender(fromPeerId) || !booted.value || !isArcade.value) return
       startMappedPulse('p2', player2KeyMap.value, message?.button)
     },
+    onLatency: (rttMs, peerId) => {
+      if (peerId && Number.isFinite(rttMs)) {
+        peerLatencies[peerId] = rttMs
+      }
+    },
     onPeerFailure: (peerId) => {
+      if (peerId) delete peerLatencies[peerId]
       if (signalMe.value?.isHost && signalPeers[peerId]) {
         pendingGuestIds.delete(peerId)
-        releaseMappedPulses('p2')
+        if (!p2SeatManaged.value || peerId === p2PeerId.value) {
+          releaseHeldNetplayP2Buttons()
+        }
         connectionStatus.value = '连接中断，正在重试…'
         scheduleGuestReconnect(peerId)
       } else if (!signalMe.value?.isHost) {
@@ -1332,9 +1416,14 @@ function setupRoom() {
         || s === 'ice:failed'
         || s === 'ice:closed'
       ) {
-        controlsChannelOpen.value = false
-        clearGuestControlLocks()
-        releaseMappedPulses('p2')
+        if (peerId) delete peerLatencies[peerId]
+        if (!isHostMode.value) {
+          controlsChannelOpen.value = false
+          clearGuestControlLocks()
+        }
+        if (!peerId || !p2SeatManaged.value || peerId === p2PeerId.value) {
+          releaseHeldNetplayP2Buttons()
+        }
       }
 
       if (s === 'connected' || s === 'dc:open' || s === 'controls:open') connectionStatus.value = '已连接'
@@ -1346,12 +1435,10 @@ function setupRoom() {
   signal.on('welcome', (msg) => {
     rtc.setIceServers?.(msg.iceServers)
     signalMe.value = { peerId: msg.peerId, isHost: msg.isHost }
+    syncRoomSeatFromMessage(msg)
     for (const p of (msg.peers || [])) signalPeers[p.id] = p
     if (msg.chat) signalChat.value.push(...msg.chat)
     showRoom.value = true
-    // Host reconnect case: refreshing the page leaves guests in the room but
-    // their old WebRTC PeerConnections to our previous socket are dead. Invite
-    // each known guest so they get a fresh offer.
     if (msg.isHost) {
       for (const p of (msg.peers || [])) {
         if (!p.isHost && p.id !== msg.peerId) queueGuestInvite(p.id)
@@ -1360,6 +1447,7 @@ function setupRoom() {
   })
   signal.on('peer-joined', (msg) => {
     signalPeers[msg.peer.id] = msg.peer
+    syncRoomSeatFromMessage(msg)
     if (signalMe.value?.isHost && msg.peer && !msg.peer.isHost) {
       queueGuestInvite(msg.peer.id)
     }
@@ -1368,18 +1456,31 @@ function setupRoom() {
     clearGuestReconnect(msg.peerId)
     pendingGuestIds.delete(msg.peerId)
     delete signalPeers[msg.peerId]
+    delete peerLatencies[msg.peerId]
+    const wasActiveP2 = !p2SeatManaged.value || msg.peerId === p2PeerId.value
+    syncRoomSeatFromMessage(msg)
     rtc?.closePeer(msg.peerId)
     const lostHost = msg.wasHost && !signalMe.value?.isHost
     if (lostHost) {
       controlsChannelOpen.value = false
       clearGuestControlLocks()
-      releaseMappedPulses('p2')
+      releaseHeldNetplayP2Buttons()
       clearRemoteStream()
       showToast(msg.reconnecting ? '主机重连中…' : '房主已离开')
       connectionStatus.value = msg.reconnecting ? '等待主机回来…' : '主机已离开'
-    } else if (signalMe.value?.isHost) {
-      // A departing guest may have left a P2 key held down.
-      releaseMappedPulses('p2')
+    } else if (signalMe.value?.isHost && wasActiveP2) {
+      releaseHeldNetplayP2Buttons()
+    }
+  })
+  signal.on('seat-updated', (msg) => {
+    const prevP2 = p2PeerId.value
+    syncRoomSeatFromMessage(msg)
+    if (!signalMe.value?.isHost && prevP2 !== p2PeerId.value) {
+      if (p2PeerId.value === signalMe.value?.peerId) {
+        showToast('你已接管 2P 控制权')
+      } else if (prevP2 === signalMe.value?.peerId) {
+        showToast('已切换为观战模式')
+      }
     }
   })
   signal.on('chat', (msg) => {
@@ -1403,13 +1504,14 @@ function setupRoom() {
   signal.on('closed', () => {
     signalConnected.value = false
     controlsChannelOpen.value = false
+    for (const k of Object.keys(peerLatencies)) delete peerLatencies[k]
     pendingGuestIds.clear()
     clearAllGuestReconnects()
     rtc?.close()
     clearRemoteStream()
     connectionStatus.value = '信令断开，正在重新连接…'
     clearGuestControlLocks()
-    releaseMappedPulses('p2')
+    releaseHeldNetplayP2Buttons()
   })
 
   signal.connect()
@@ -1532,8 +1634,19 @@ async function hostInviteGuest(peerId) {
 
 // -- Host: convert guest-sent retropad button into the corresponding P2 key
 function dispatchP2Button(action, button) {
+  if (!button) return
+  if (action === 'down') heldNetplayP2Buttons.add(button)
+  else heldNetplayP2Buttons.delete(button)
   const mappedKey = player2KeyMap.value[button]
   dispatchMappedKey(action, mappedKey)
+}
+
+function releaseHeldNetplayP2Buttons() {
+  for (const btn of [...heldNetplayP2Buttons]) {
+    heldNetplayP2Buttons.delete(btn)
+    dispatchMappedKey('up', player2KeyMap.value[btn])
+  }
+  releaseMappedPulses('p2')
 }
 
 // -- Guest: forward keyboard events as button-name messages
@@ -1667,6 +1780,7 @@ onBeforeUnmount(() => {
   unregisterRouterGuard = null
   artifactGeneration.invalidate()
   dismissKeymapHint()
+  releaseHeldNetplayP2Buttons()
   releaseMappedPulses()
   clearGuestControlLocks()
   controlsChannelOpen.value = false
@@ -2009,6 +2123,17 @@ onBeforeUnmount(() => {
   font-size: 10px;
   font-weight: 700;
 }
+.chip-ping {
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.chip-ping.ping-good { background: rgba(52, 199, 89, 0.22); color: #4ade80; }
+.chip-ping.ping-fair { background: rgba(245, 158, 11, 0.24); color: #fbbf24; }
+.chip-ping.ping-poor { background: rgba(239, 68, 68, 0.25); color: #f87171; }
 
 .rotate-hint, .toast {
   position: fixed;
@@ -2050,6 +2175,7 @@ onBeforeUnmount(() => {
     border-radius: 6px;
   }
   .chip-count,
+  .chip-ping,
   .ver-cur { display: none; }
 }
 

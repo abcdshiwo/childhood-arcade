@@ -1,30 +1,58 @@
-// In-memory room hub. Tracks live peers + their websockets and routes
-// signaling traffic between them. The canonical room record lives in SQLite
-// (server/db/schema.js:rooms); this module only mirrors transient presence.
-//
-// Lifecycle policy: rooms in the DB are NEVER auto-closed when the host
-// disconnects. The room-record lives until the host (or an admin) explicitly
-// closes it via the API. Instead, when a guest tries to join while the host
-// is offline, the join handler returns a 'host-offline' error so the guest
-// gets a clear message. Existing peers in a room keep their socket but see
-// the host as `peer-left(reconnecting:true)` indefinitely until host returns.
+// In-memory room hub. Tracks live peers + their websockets, exclusive 2P seat
+// ownership (`p2PeerId`), and routes signaling traffic between peers.
 
 import { nanoid } from 'nanoid'
 
-// roomCode → { code, hostUserId, peers: Map<peerId, Peer>, chatHistory: [...] }
+// roomCode -> { code, hostUserId, allowPlay, p2PeerId, peers: Map<peerId, Peer>, chatHistory: [...] }
 const rooms = new Map()
 
 function send(ws, msg) {
   try { ws.send(JSON.stringify(msg)) } catch {}
 }
 
+function broadcastSeatState(room) {
+  const payload = {
+    type: 'seat-updated',
+    p2PeerId: room.p2PeerId,
+    allowPlay: room.allowPlay,
+  }
+  for (const peer of room.peers.values()) {
+    send(peer.ws, payload)
+  }
+}
+
 export function ensureRoom(code, row) {
   let r = rooms.get(code)
+  const allowPlay = row?.allowPlay === undefined ? true : Boolean(row.allowPlay)
   if (!r) {
-    r = { code, hostUserId: row.hostUserId, peers: new Map(), chatHistory: [] }
+    r = {
+      code,
+      hostUserId: row.hostUserId,
+      allowPlay,
+      p2PeerId: null,
+      peers: new Map(),
+      chatHistory: [],
+    }
     rooms.set(code, r)
+  } else {
+    r.allowPlay = allowPlay
+    if (!allowPlay) r.p2PeerId = null
   }
   return r
+}
+
+export function setRoomAllowPlay(code, allowPlay) {
+  const room = rooms.get(code)
+  if (!room) return
+  const nextAllow = Boolean(allowPlay)
+  const changed = room.allowPlay !== nextAllow || (!nextAllow && room.p2PeerId !== null)
+  room.allowPlay = nextAllow
+  if (!nextAllow) {
+    room.p2PeerId = null
+  }
+  if (changed) {
+    broadcastSeatState(room)
+  }
 }
 
 export function isHostOnline(code) {
@@ -34,13 +62,15 @@ export function isHostOnline(code) {
   return false
 }
 
+export function getOnlinePeerCount(code) {
+  const room = rooms.get(code)
+  return room ? room.peers.size : 0
+}
+
 export function addPeer(code, { user, ws, iceServers = [] }) {
   const room = rooms.get(code)
   if (!room) return null
 
-  // Authed users: dedupe any ghost socket from the same user id (page refresh
-  // race). Anonymous spectators are never deduped because they have no stable
-  // id — each tab is its own peer.
   if (user?.id) {
     for (const existing of [...room.peers.values()]) {
       if (existing.userId === user.id) {
@@ -58,19 +88,35 @@ export function addPeer(code, { user, ws, iceServers = [] }) {
   const peer = { id: peerId, userId, username, isHost, isGuest, ws }
   room.peers.set(peerId, peer)
 
-  // Welcome the new peer with its id + current peer list
+  // Auto-seat the first joining non-host player into P2 when play is enabled
+  // and the 2P seat is currently vacant. Subsequent visitors enter as spectators.
+  if (
+    !isHost &&
+    room.allowPlay !== false &&
+    (!room.p2PeerId || !room.peers.has(room.p2PeerId))
+  ) {
+    room.p2PeerId = peerId
+  }
+
   send(ws, {
     type: 'welcome',
     peerId,
     isHost,
+    allowPlay: room.allowPlay,
+    p2PeerId: room.p2PeerId,
     peers: [...room.peers.values()].map(summary),
     chat: room.chatHistory.slice(-50),
     iceServers: publicIceServers(iceServers),
   })
-  // Broadcast arrival to everyone else
+
   for (const other of room.peers.values()) {
     if (other.id === peerId) continue
-    send(other.ws, { type: 'peer-joined', peer: summary(peer) })
+    send(other.ws, {
+      type: 'peer-joined',
+      peer: summary(peer),
+      p2PeerId: room.p2PeerId,
+      allowPlay: room.allowPlay,
+    })
   }
   return peer
 }
@@ -82,25 +128,24 @@ export function removePeer(code, peerId) {
   if (!gone) return
   room.peers.delete(peerId)
 
-  // Notify remaining peers. If host went offline, surface `reconnecting:true`
-  // so guests see "主机重连中…" rather than a hard "room closed" — the room
-  // still exists, host can come back any time and we'll resume.
+  if (room.p2PeerId === peerId) {
+    room.p2PeerId = null
+  }
+
   for (const other of room.peers.values()) {
     send(other.ws, {
       type: 'peer-left',
       peerId,
       wasHost: gone.isHost,
       reconnecting: gone.isHost,
+      p2PeerId: room.p2PeerId,
+      allowPlay: room.allowPlay,
     })
   }
 
-  // Drop the in-memory entry once everyone is gone. The DB record is kept
-  // alive — host or admin must explicitly close the room from the UI.
   if (room.peers.size === 0) rooms.delete(code)
 }
 
-// Dispatch any inbound message from `fromPeerId`. Recognizes a small signaling
-// vocabulary (offer/answer/ice directed to a specific peer, chat broadcast).
 export function relay(code, fromPeerId, msg) {
   const room = rooms.get(code)
   if (!room) return
@@ -117,6 +162,38 @@ export function relay(code, fromPeerId, msg) {
       for (const peer of room.peers.values()) {
         send(peer.ws, { type: 'chat', ...entry })
       }
+      return
+    }
+    case 'assign-p2': {
+      if (!from.isHost) return
+      if (msg.peerId === null || msg.peerId === '') {
+        if (room.p2PeerId !== null) {
+          room.p2PeerId = null
+          broadcastSeatState(room)
+        }
+        return
+      }
+      if (room.allowPlay === false) return
+      const targetId = String(msg.peerId)
+      const target = room.peers.get(targetId)
+      if (!target || target.isHost) return
+      if (room.p2PeerId !== targetId) {
+        room.p2PeerId = targetId
+        broadcastSeatState(room)
+      }
+      return
+    }
+    case 'claim-p2': {
+      if (from.isHost || room.allowPlay === false) return
+      if (room.p2PeerId && room.peers.has(room.p2PeerId)) return
+      room.p2PeerId = from.id
+      broadcastSeatState(room)
+      return
+    }
+    case 'release-p2': {
+      if (room.p2PeerId !== from.id) return
+      room.p2PeerId = null
+      broadcastSeatState(room)
       return
     }
     case 'offer':

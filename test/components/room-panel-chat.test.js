@@ -56,4 +56,62 @@ describe('RoomPanel chat keyboard isolation', () => {
       document.removeEventListener('keypress', docKeypress)
     }
   })
+
+  test('renders 2P seat handoff controls, live RTT badges, and quick chat phrases', async () => {
+    const hostWrapper = mount(RoomPanel, {
+      props: {
+        open: true,
+        code: 'ABC234',
+        connected: true,
+        isHost: true,
+        allowPlay: true,
+        mePeerId: 'p-host',
+        p2PeerId: 'p-alice',
+        latencies: { 'p-alice': 24, 'p-bob': 95 },
+        peers: {
+          'p-host': { id: 'p-host', username: 'host', isHost: true },
+          'p-alice': { id: 'p-alice', username: 'alice', isHost: false },
+          'p-bob': { id: 'p-bob', username: 'bob', isHost: false },
+        },
+        chat: [],
+      },
+    })
+
+    expect(hostWrapper.text()).toContain('2P 玩家')
+    expect(hostWrapper.text()).toContain('24ms')
+    expect(hostWrapper.text()).toContain('95ms')
+
+    // Host can assign Bob to 2P or revoke Alice's 2P seat
+    await hostWrapper.get('[data-testid="assign-p2-p-bob"]').trigger('click')
+    await hostWrapper.get('[data-testid="revoke-p2-p-alice"]').trigger('click')
+    expect(hostWrapper.emitted('assign-p2')).toEqual([['p-bob'], [null]])
+
+    // Quick phrase sends chat immediately
+    const quickBtns = hostWrapper.findAll('[data-testid="quick-phrase-btn"]')
+    expect(quickBtns.length).toBeGreaterThanOrEqual(4)
+    await quickBtns[0].trigger('click')
+    expect(hostWrapper.emitted('send')?.length).toBe(1)
+    hostWrapper.unmount()
+
+    // Guest view when 2P seat is vacant -> shows "坐上 2P" button
+    const guestWrapper = mount(RoomPanel, {
+      props: {
+        open: true,
+        code: 'ABC234',
+        connected: true,
+        isHost: false,
+        allowPlay: true,
+        mePeerId: 'p-bob',
+        p2PeerId: null,
+        peers: {
+          'p-host': { id: 'p-host', username: 'host', isHost: true },
+          'p-bob': { id: 'p-bob', username: 'bob', isHost: false },
+        },
+        chat: [],
+      },
+    })
+    await guestWrapper.get('[data-testid="claim-p2-btn"]').trigger('click')
+    expect(guestWrapper.emitted('claim-p2')).toHaveLength(1)
+    guestWrapper.unmount()
+  })
 })

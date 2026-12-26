@@ -82,6 +82,15 @@ export function useRoomSignal({ code, password = '' }) {
   function sendIce(toPeerId, candidate, negotiationId = null) {
     return send({ type: 'ice', to: toPeerId, candidate, ...(negotiationId ? { negotiationId } : {}) })
   }
+  function assignP2(peerId = null) {
+    return send({ type: 'assign-p2', peerId: peerId ?? null })
+  }
+  function claimP2() {
+    return send({ type: 'claim-p2' })
+  }
+  function releaseP2() {
+    return send({ type: 'release-p2' })
+  }
 
   return {
     connected,
@@ -93,5 +102,8 @@ export function useRoomSignal({ code, password = '' }) {
     sendOffer,
     sendAnswer,
     sendIce,
+    assignP2,
+    claimP2,
+    releaseP2,
   }
 }

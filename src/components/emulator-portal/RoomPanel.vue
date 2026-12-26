@@ -12,12 +12,69 @@
       </header>
 
       <section class="rp-members">
-        <div class="rp-section-title">房间成员 ({{ sortedPeers.length }})</div>
+        <div class="rp-section-head">
+          <span class="rp-section-title">房间成员 ({{ sortedPeers.length }})</span>
+          <span v-if="!allowPlay" class="rp-mode-tag">全员观战模式</span>
+        </div>
         <ul class="rp-list">
           <li v-for="p in sortedPeers" :key="p.id" :class="{ me: p.id === mePeerId }">
-            <span class="m-name">{{ p.username || '游客' }}</span>
-            <span v-if="p.isHost" class="m-host">主机</span>
-            <span v-else-if="!allowPlay" class="m-observer">观战</span>
+            <div class="m-info">
+              <span class="m-name">{{ p.username || '游客' }}</span>
+              <span v-if="p.isHost" class="m-host">主机 1P</span>
+              <span v-else-if="allowPlay && p.id === p2PeerId" class="m-p2">2P 玩家</span>
+              <span v-else class="m-observer">观战</span>
+              <span
+                v-if="peerRtt(p.id) !== null"
+                class="m-ping"
+                :class="pingTier(peerRtt(p.id))"
+                :title="`实时网络往返延迟 ${peerRtt(p.id)} ms`"
+              >
+                {{ peerRtt(p.id) }}ms
+              </span>
+            </div>
+
+            <div v-if="connected && allowPlay" class="m-actions">
+              <template v-if="isHost && !p.isHost">
+                <button
+                  v-if="p.id === p2PeerId"
+                  type="button"
+                  class="rp-seat-btn warn"
+                  :data-testid="`revoke-p2-${p.id}`"
+                  @click="$emit('assign-p2', null)"
+                >
+                  收回 2P
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="rp-seat-btn"
+                  :data-testid="`assign-p2-${p.id}`"
+                  @click="$emit('assign-p2', p.id)"
+                >
+                  设为 2P
+                </button>
+              </template>
+              <template v-else-if="!isHost && p.id === mePeerId">
+                <button
+                  v-if="p.id === p2PeerId"
+                  type="button"
+                  class="rp-seat-btn warn"
+                  data-testid="release-p2-btn"
+                  @click="$emit('release-p2')"
+                >
+                  让出 2P
+                </button>
+                <button
+                  v-else-if="!p2PeerId"
+                  type="button"
+                  class="rp-seat-btn"
+                  data-testid="claim-p2-btn"
+                  @click="$emit('claim-p2')"
+                >
+                  坐上 2P
+                </button>
+              </template>
+            </div>
           </li>
         </ul>
       </section>
@@ -30,6 +87,21 @@
             <span class="msg-text">{{ c.text }}</span>
           </div>
         </div>
+
+        <div class="rp-quick-bar">
+          <button
+            v-for="phrase in QUICK_PHRASES"
+            :key="phrase"
+            type="button"
+            class="rp-quick-btn"
+            data-testid="quick-phrase-btn"
+            :disabled="!connected || quickCoolingDown"
+            @click="sendQuickPhrase(phrase)"
+          >
+            {{ phrase }}
+          </button>
+        </div>
+
         <form class="rp-input" @submit.prevent="submit">
           <input
             v-model="draft"
@@ -49,7 +121,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+
+const QUICK_PHRASES = Object.freeze([
+  '🪙 投币开打！',
+  '🔥 漂亮！',
+  '⏳ 等我一下',
+  '🎮 换人上！',
+  '👏 好配合！',
+])
 
 const props = defineProps({
   open: Boolean,
@@ -58,25 +138,54 @@ const props = defineProps({
   isHost: Boolean,
   allowPlay: { type: Boolean, default: true },
   mePeerId: String,
+  p2PeerId: { type: String, default: null },
+  latencies: { type: Object, default: () => ({}) },
   peers: { type: Object, default: () => ({}) },
   chat: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['close', 'send'])
+const emit = defineEmits(['close', 'send', 'assign-p2', 'claim-p2', 'release-p2'])
 
 const draft = ref('')
 const logRef = ref(null)
+const quickCoolingDown = ref(false)
+let cooldownTimer = null
 
 const sortedPeers = computed(() => {
   const arr = Object.values(props.peers || {})
-  // Hosts first, then me, then others alphabetically
-  arr.sort((a, b) => (b.isHost ? 1 : 0) - (a.isHost ? 1 : 0))
+  arr.sort((a, b) => {
+    if (a.isHost !== b.isHost) return (b.isHost ? 1 : 0) - (a.isHost ? 1 : 0)
+    const aP2 = a.id === props.p2PeerId ? 1 : 0
+    const bP2 = b.id === props.p2PeerId ? 1 : 0
+    return bP2 - aP2
+  })
   return arr
 })
+
+function peerRtt(peerId) {
+  const val = props.latencies?.[peerId]
+  return Number.isFinite(val) && val > 0 ? Math.round(val) : null
+}
+
+function pingTier(ms) {
+  if (ms <= 60) return 'ping-good'
+  if (ms <= 140) return 'ping-fair'
+  return 'ping-poor'
+}
 
 function onInputKeydown(e) {
   if (e.key === 'Escape') {
     e.currentTarget?.blur?.()
   }
+}
+
+function sendQuickPhrase(phrase) {
+  if (!props.connected || quickCoolingDown.value) return
+  emit('send', phrase)
+  quickCoolingDown.value = true
+  cooldownTimer = setTimeout(() => {
+    quickCoolingDown.value = false
+    cooldownTimer = null
+  }, 1200)
 }
 
 function submit() {
@@ -86,10 +195,13 @@ function submit() {
   draft.value = ''
 }
 
-// Auto-scroll on new messages
 watch(() => props.chat.length, async () => {
   await nextTick()
   if (logRef.value) logRef.value.scrollTop = logRef.value.scrollHeight
+})
+
+onBeforeUnmount(() => {
+  if (cooldownTimer) clearTimeout(cooldownTimer)
 })
 </script>
 
@@ -99,7 +211,7 @@ watch(() => props.chat.length, async () => {
   right: 16px;
   top: 64px;
   bottom: 16px;
-  width: 320px;
+  width: 332px;
   max-width: calc(100vw - 32px);
   background: rgba(20, 20, 22, 0.92);
   backdrop-filter: blur(24px);
@@ -137,6 +249,12 @@ watch(() => props.chat.length, async () => {
 }
 .rp-close:hover { background: rgba(255,255,255,0.08); color: #fff; }
 
+.rp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
 .rp-section-title {
   font-size: 10px;
   text-transform: uppercase;
@@ -144,21 +262,95 @@ watch(() => props.chat.length, async () => {
   color: rgba(255,255,255,0.4);
   margin-bottom: 6px;
 }
+.rp-section-head .rp-section-title { margin-bottom: 0; }
+.rp-mode-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.6);
+}
 
 .rp-members { padding: 12px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
-.rp-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.rp-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 5px; max-height: 180px; overflow-y: auto; }
 .rp-list li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
   border-radius: 8px;
   font-size: 13px;
 }
 .rp-list li.me { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.m-name  { flex: 1; }
-.m-host  { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--warn) 25%, transparent); color: var(--warn); }
-.m-observer { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.6); }
+.m-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.m-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-host {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 25%, transparent);
+  color: var(--warn);
+  white-space: nowrap;
+}
+.m-p2 {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(52, 199, 89, 0.24);
+  color: #4ade80;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.m-observer {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255,255,255,0.08);
+  color: rgba(255,255,255,0.6);
+  white-space: nowrap;
+}
+.m-ping {
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ping-good { background: rgba(52, 199, 89, 0.18); color: #4ade80; }
+.ping-fair { background: rgba(245, 158, 11, 0.22); color: #fbbf24; }
+.ping-poor { background: rgba(239, 68, 68, 0.24); color: #f87171; }
+
+.m-actions { flex-shrink: 0; }
+.rp-seat-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.22);
+  color: #e0e7ff;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.rp-seat-btn:hover { background: rgba(99, 102, 241, 0.36); color: #fff; }
+.rp-seat-btn.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
+.rp-seat-btn.warn:hover { background: rgba(245, 158, 11, 0.3); }
 
 .rp-chat { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 12px 16px; }
 .rp-log {
@@ -168,11 +360,37 @@ watch(() => props.chat.length, async () => {
   flex-direction: column;
   gap: 6px;
   padding-right: 4px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .msg { font-size: 13px; line-height: 1.4; }
 .msg-from { color: rgba(255,255,255,0.5); margin-right: 6px; }
 .msg.me .msg-from { color: #5ac8fa; }
+
+.rp-quick-bar {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  scrollbar-width: none;
+}
+.rp-quick-bar::-webkit-scrollbar { display: none; }
+.rp-quick-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.rp-quick-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.rp-quick-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
 .rp-input { display: flex; gap: 8px; }
 .rp-input input {
   flex: 1;
