@@ -270,25 +270,20 @@ roomRoutes.post('/:code/join', async (c) => {
 
   if (!row || row.r.closedAt || row.r.status !== STATUS.normal) return c.json({ error: '房间不存在或已关闭' }, 404)
 
-  if (row.r.passwordHash) {
+  const me = await currentUser(c)
+  const isHostOrAdmin = Boolean(me && (me.id === row.r.hostUserId || me.role === 'admin'))
+
+  if (row.r.passwordHash && !isHostOrAdmin) {
     if (!password) return c.json({ error: '此房间需要密码', needsPassword: true }, 401)
     const ok = await bcrypt.compare(password, row.r.passwordHash)
-    if (!ok) return c.json({ error: '密码不正确' }, 401)
-  }
-
-  // Block guests from entering when the host isn't currently connected.
-  // The host themselves can always re-enter (their socket re-creates the
-  // in-memory hub entry).
-  const me = await currentUser(c)
-  const isHost = me && me.id === row.r.hostUserId
-  if (!isHost && !isHostOnline(code)) {
-    return c.json({ error: '房主不在线，请稍后再试', hostOffline: true }, 503)
+    if (!ok) return c.json({ error: '密码不正确', needsPassword: true }, 401)
   }
 
   return c.json(serializeRoom(row.r, {
     hostUsername: row.hostUsername,
     ...buildExtras({ rom: row.rom, build: row.build, core: row.core }),
     hostOnline: isHostOnline(code),
+    onlineCount: getOnlinePeerCount(code),
   }))
 })
 

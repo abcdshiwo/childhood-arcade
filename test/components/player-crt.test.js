@@ -858,4 +858,77 @@ describe('Player arcade CRT behavior', () => {
     expect(video.classes()).toContain('stream-visible')
     expect(wrapper.find('.guest-waiting').exists()).toBe(false)
   })
+
+  test('renders inline password prompt on direct room URL and recovers cleanly instead of spinning forever', async () => {
+    harness.route.query = { room: 'PWROOM' }
+    const pwErr = Object.assign(new Error('此房间需要密码'), {
+      status: 401,
+      data: { needsPassword: true },
+    })
+    harness.api.roomJoin
+      .mockRejectedValueOnce(pwErr)
+      .mockResolvedValue({
+        code: 'PWROOM',
+        romId: 7,
+        romTitle: '拳皇 97',
+        romPlatform: 'arcade',
+        romSetName: 'kof97',
+        romBuildId: 41,
+        coreName: 'fbneo',
+        coreVersion: '1.0.0',
+        coreArtifactFingerprint: 'fbneo-fingerprint',
+        allowPlay: true,
+      })
+
+    const wrapper = mountPlayer()
+    await settlePlayer()
+
+    const pwInput = wrapper.get('[data-testid="direct-room-password-input"]')
+    expect(pwInput.exists()).toBe(true)
+
+    await pwInput.setValue('2p-secret')
+    await wrapper.get('form.room-pw-card').trigger('submit')
+    await settlePlayer()
+
+    expect(wrapper.find('[data-testid="direct-room-password-input"]').exists()).toBe(false)
+    expect(wrapper.find('.remote-video').exists()).toBe(true)
+  })
+
+  test('surfaces room fatalError visibly and keeps remote video srcObject idempotent on repeated stream callbacks', async () => {
+    configureGuestRoom()
+    const signal = createSignal()
+    harness.signal = signal
+    const wrapper = mountPlayer()
+    await settlePlayer()
+
+    const videoEl = wrapper.get('.remote-video').element
+    let srcAssignCount = 0
+    let currentSrc = null
+    Object.defineProperty(videoEl, 'srcObject', {
+      configurable: true,
+      get: () => currentSrc,
+      set: (val) => {
+        srcAssignCount += 1
+        currentSrc = val
+      },
+    })
+    const playSpy = vi.fn(() => Promise.resolve())
+    videoEl.play = playSpy
+    Object.defineProperty(videoEl, 'paused', {
+      configurable: true,
+      get: () => playSpy.mock.calls.length === 0,
+    })
+
+    const stream = { id: 'dual-track-stream' }
+    harness.rtcOptions.onRemoteStream(stream)
+    harness.rtcOptions.onRemoteStream(stream)
+
+    expect(srcAssignCount).toBe(1)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+
+    // Fatal signaling error in room mode must render .emu-error rather than hiding behind .guest-view
+    signal.emit('error', { reason: 'room-not-found' })
+    await nextTick()
+    expect(wrapper.get('.emu-error').text()).toContain('房间不存在或已关闭')
+  })
 })

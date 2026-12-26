@@ -20,6 +20,7 @@ export function installRoomsWebSocket(
     upgradeWebSocket(async (c) => {
       const code = (c.req.param('code') || '').toUpperCase()
       const password = c.req.query('password') || ''
+      const clientId = String(c.req.query('clientId') || '').trim().slice(0, 64) || null
       const user = await currentUser(c)
 
       const row = (await db.select().from(rooms)
@@ -42,12 +43,6 @@ export function installRoomsWebSocket(
         const ok = await bcrypt.compare(password, row.passwordHash)
         if (!ok) rejectReason = 'bad-password'
       }
-      // Rooms persist after the host disconnects; everyone but the host joining
-      // an empty room gets a clear error instead of an indefinite black wait.
-      // Host themselves can always re-enter (they "wake" the room).
-      else if (row && !(user && user.id === row.hostUserId) && !hub.isHostOnline(code)) {
-        rejectReason = 'host-offline'
-      }
 
       return {
         onOpen(_evt, ws) {
@@ -60,7 +55,7 @@ export function installRoomsWebSocket(
             subject: `room-${code}-${user?.id ?? 'guest'}`,
           })
           hub.ensureRoom(code, row)
-          peer = hub.addPeer(code, { user, ws, iceServers })
+          peer = hub.addPeer(code, { user, ws, iceServers, clientId })
         },
         onMessage(evt, ws) {
           if (!peer) return

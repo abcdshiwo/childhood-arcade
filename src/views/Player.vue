@@ -80,9 +80,45 @@
           @error="(err) => { fatalError = err?.message || '模拟器启动失败' }"
         />
 
+        <div v-else-if="isRoomMode && roomPasswordRequired" class="emu-error">
+          <form class="error-card room-pw-card" @submit.prevent="submitDirectRoomPassword">
+            <p class="room-pw-title">房间 {{ roomCode }} 需要密码</p>
+            <input
+              v-model="roomPasswordDraft"
+              type="password"
+              class="input room-pw-input"
+              data-testid="direct-room-password-input"
+              placeholder="输入房间密码"
+              autofocus
+              required
+              @keydown.stop
+              @keyup.stop
+            />
+            <p v-if="roomPasswordError" class="room-pw-err">{{ roomPasswordError }}</p>
+            <div class="room-pw-actions">
+              <button type="button" class="btn" @click="goBack">返回大厅</button>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                data-testid="direct-room-password-submit"
+                :disabled="roomPasswordBusy || !roomPasswordDraft"
+              >
+                {{ roomPasswordBusy ? '验证中…' : '进入房间' }}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div v-else-if="fatalError" class="emu-error">
+          <div class="error-card">
+            <p>{{ fatalError }}</p>
+            <button class="btn btn-primary" @click="goBack">{{ isRoomMode ? '返回大厅' : '返回列表' }}</button>
+          </div>
+        </div>
+
         <!-- Guest (or role not yet determined in a room): remote video stream -->
         <div
-          v-else-if="isRoomMode"
+          v-else-if="isRoomMode && !isHostMode"
           class="guest-view crt-display"
           :class="{ 'crt-enabled': crtEnabled }"
         >
@@ -98,7 +134,7 @@
           <!-- Waiting overlay: connecting / no stream yet -->
           <div v-if="!remoteStreamActive" class="guest-waiting">
             <div class="spinner"></div>
-            <p>{{ signalMe ? '等待主机画面…' : '正在进入房间…' }}</p>
+            <p>{{ !signalMe ? '正在进入房间…' : (hasHostInRoom ? '等待主机画面…' : '等待房主进入房间…') }}</p>
             <p class="muted">{{ connectionStatus }}</p>
           </div>
           <!-- Mute badge: auto-start is always muted to bypass browser autoplay
@@ -107,13 +143,6 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/></svg>
             点击取消静音
           </button>
-        </div>
-
-        <div v-else-if="fatalError" class="emu-error">
-          <div class="error-card">
-            <p>{{ fatalError }}</p>
-            <button class="btn btn-primary" @click="goBack">返回列表</button>
-          </div>
         </div>
 
         <div v-else class="emu-loading">
@@ -353,6 +382,50 @@ const roomInfo = ref(null)
 const p2PeerId = ref(null)
 const p2SeatManaged = ref(false)
 const liveRoomAllowPlay = ref(null)
+const hasTurnRelay = ref(false)
+const pendingRemoteStream = shallowRef(null)
+const roomPasswordRequired = ref(false)
+const roomPasswordDraft = ref('')
+const roomPasswordError = ref('')
+const roomPasswordBusy = ref(false)
+
+function readRoomPassword(code) {
+  if (!code) return ''
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.getItem === 'function') {
+      return sessionStorage.getItem(`room:${code}:pw`) || ''
+    }
+  } catch {}
+  return ''
+}
+
+function writeRoomPassword(code, pw) {
+  if (!code) return
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.setItem === 'function') {
+      sessionStorage.setItem(`room:${code}:pw`, pw)
+    }
+  } catch {}
+}
+
+function clearRoomPassword(code) {
+  if (!code) return
+  try {
+    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.removeItem === 'function') {
+      sessionStorage.removeItem(`room:${code}:pw`)
+    }
+  } catch {}
+}
+
+function promptRoomPassword(errMsg = '') {
+  roomPasswordRequired.value = true
+  roomPasswordError.value = errMsg
+  fatalError.value = null
+  try { rtc?.close() } catch {}
+  try { signal?.close() } catch {}
+}
+
+const hasHostInRoom = computed(() => Object.values(signalPeers).some((p) => p?.isHost))
 const heldNetplayP2Buttons = new Set()
 const pendingGuestIds = new Set()
 const MAX_PENDING_GUESTS = 256
@@ -577,6 +650,8 @@ const emulatorReady = computed(() => (
   !!rom.value
   && biosReady.value
   && !authLoading.value
+  && !fatalError.value
+  && !roomPasswordRequired.value
   && (!isRoomMode || isHostMode.value)
 ))
 
@@ -751,8 +826,9 @@ async function loadMeta() {
   const id = Number(props.id)
   try {
     if (isRoomMode) {
-      const pw = sessionStorage.getItem(`room:${roomCode}:pw`) || ''
+      const pw = readRoomPassword(roomCode)
       const room = await api.roomJoin(roomCode, pw)
+      roomPasswordRequired.value = false
       roomInfo.value = room
       let locked = null
       try {
@@ -809,7 +885,31 @@ async function loadMeta() {
       siblings.value = [found]
     }
   } catch (err) {
+    if (isRoomMode && (err?.data?.needsPassword || err?.status === 401)) {
+      const hadPw = Boolean(readRoomPassword(roomCode))
+      promptRoomPassword(hadPw ? (err?.message || '房间密码不正确') : '')
+      return
+    }
     fatalError.value = err.message
+  }
+}
+
+async function submitDirectRoomPassword() {
+  const pw = roomPasswordDraft.value
+  if (!pw || roomPasswordBusy.value || !roomCode) return
+  roomPasswordBusy.value = true
+  roomPasswordError.value = ''
+  try {
+    await api.roomJoin(roomCode, pw)
+    writeRoomPassword(roomCode, pw)
+    roomPasswordRequired.value = false
+    fatalError.value = null
+    await loadMeta()
+    setupRoom()
+  } catch (err) {
+    roomPasswordError.value = err?.message || '密码不正确'
+  } finally {
+    roomPasswordBusy.value = false
   }
 }
 
@@ -1193,7 +1293,7 @@ async function goBack() {
     await flushProgressBeforeExit()
   } finally {
     if (isRoomMode) {
-      try { sessionStorage.removeItem(`room:${roomCode}:pw`) } catch {}
+      clearRoomPassword(roomCode)
       router.push('/rooms')
     } else {
       router.push('/')
@@ -1360,30 +1460,44 @@ const REVERSE_KEY_MAP = computed(() => {
   return m
 })
 
+function attachRemoteStream(stream) {
+  pendingRemoteStream.value = stream || null
+  const v = remoteVideoRef.value
+  if (!v || !stream) return
+  // Only assign srcObject when the MediaStream reference actually changed;
+  // dual-track (video + audio) WebRTC streams must not reset HTMLMediaElement
+  // and abort an in-flight play() call.
+  if (v.srcObject !== stream) {
+    v.srcObject = stream
+    v.volume = audioVolume.value / 100
+    v.muted = true
+    isMuted.value = true
+  }
+  if (v.paused !== false) {
+    v.play?.().catch?.((err) => {
+      if (err?.name === 'AbortError') return
+      console.warn('[webrtc] video.play() blocked:', err)
+      remoteStreamActive.value = false
+    })
+  }
+}
+
+watch(remoteVideoRef, (video) => {
+  if (video && pendingRemoteStream.value) {
+    attachRemoteStream(pendingRemoteStream.value)
+  }
+})
+
 function setupRoom() {
-  const password = sessionStorage.getItem(`room:${roomCode}:pw`) || ''
+  try { rtc?.close() } catch {}
+  try { signal?.close() } catch {}
+  const password = readRoomPassword(roomCode)
   signal = useRoomSignal({ code: roomCode, password })
 
   rtc = useWebRTC({
     signal,
     onRemoteStream: (stream) => {
-      // Attach + explicitly play. The element is `muted` in the template so
-      // autoplay policy lets it start; isMuted flag drives the "tap to unmute"
-      // chip. The `playing` DOM event is what actually flips remoteStreamActive
-      // (see onVideoPlaying) — arriving of tracks alone doesn't mean we have
-      // decoded frames yet.
-      const v = remoteVideoRef.value
-      if (!v) return
-      v.srcObject = stream
-      v.volume = audioVolume.value / 100
-      v.muted = true
-      isMuted.value = true
-      v.play().catch((err) => {
-        // If even muted playback was blocked (rare), surface waiting state
-        // so the user sees the spinner rather than a silent black box.
-        console.warn('[webrtc] video.play() blocked:', err)
-        remoteStreamActive.value = false
-      })
+      attachRemoteStream(stream)
     },
     onDataMessage: (data, fromPeerId) => {
       // Host: re-dispatch guest button as the collision-free P2 key (if authorized 2P seat)
@@ -1414,7 +1528,9 @@ function setupRoom() {
         controlsChannelOpen.value = false
         clearGuestControlLocks()
         clearRemoteStream()
-        connectionStatus.value = '连接中断，等待主机重连…'
+        connectionStatus.value = hasTurnRelay.value
+          ? '连接中断，等待主机重连…'
+          : '直连受阻，等待主机重试（跨异地网络需配置 TURN 中继）'
       }
     },
     onStateChange: (s, peerId) => {
@@ -1465,6 +1581,10 @@ function setupRoom() {
   })
 
   signal.on('welcome', (msg) => {
+    hasTurnRelay.value = Array.isArray(msg.iceServers) && msg.iceServers.some((s) => {
+      const urls = Array.isArray(s?.urls) ? s.urls : [s?.urls]
+      return urls.some((u) => typeof u === 'string' && /^turns?:/i.test(u))
+    })
     rtc.setIceServers?.(msg.iceServers)
     signalMe.value = { peerId: msg.peerId, isHost: msg.isHost }
     for (const key of Object.keys(signalPeers)) delete signalPeers[key]
@@ -1476,6 +1596,10 @@ function setupRoom() {
       for (const p of (msg.peers || [])) {
         if (!p.isHost && p.id !== msg.peerId) queueGuestInvite(p.id)
       }
+    } else if (!hasHostInRoom.value) {
+      connectionStatus.value = '房主尚未连接，进入房间后将自动开始推流…'
+    } else {
+      connectionStatus.value = '已进入房间，等待房主推流…'
     }
   })
   signal.on('peer-joined', (msg) => {
@@ -1483,6 +1607,8 @@ function setupRoom() {
     syncRoomSeatFromMessage(msg)
     if (signalMe.value?.isHost && msg.peer && !msg.peer.isHost) {
       queueGuestInvite(msg.peer.id)
+    } else if (!signalMe.value?.isHost && msg.peer?.isHost) {
+      connectionStatus.value = '房主已就位，正在建立画面连接…'
     }
   })
   signal.on('peer-left', (msg) => {
@@ -1527,12 +1653,27 @@ function setupRoom() {
     setTimeout(() => router.push('/rooms'), 1500)
   })
   signal.on('error', (msg) => {
+    if (msg.reason === 'bad-password') {
+      const hadPw = Boolean(readRoomPassword(roomCode))
+      promptRoomPassword(hadPw ? '房间密码错误，请重新输入' : '')
+      return
+    }
     fatalError.value = ({
       'netplay-disabled': '管理员已关闭对战功能',
       'room-not-found':   '房间不存在或已关闭',
-      'bad-password':     '房间密码错误',
       'host-offline':     '房主不在线，请稍后再试',
     })[msg.reason] || ('信令错误：' + msg.reason)
+  })
+  signal.on('superseded', () => {
+    signalConnected.value = false
+    controlsChannelOpen.value = false
+    pendingGuestIds.clear()
+    clearAllGuestReconnects()
+    rtc?.close()
+    clearRemoteStream()
+    clearGuestControlLocks()
+    releaseHeldNetplayP2Buttons()
+    fatalError.value = '当前标签页已被新连接接管'
   })
   signal.on('closed', () => {
     signalConnected.value = false
@@ -1552,6 +1693,7 @@ function setupRoom() {
 }
 
 function clearRemoteStream() {
+  pendingRemoteStream.value = null
   remoteStreamPlaying.value = false
   remoteStreamActive.value = false
   const video = remoteVideoRef.value
@@ -1589,7 +1731,9 @@ function scheduleGuestReconnect(peerId) {
 
   const attempt = (guestReconnectAttempts.get(peerId) || 0) + 1
   if (attempt > MAX_GUEST_RECONNECT_ATTEMPTS) {
-    connectionStatus.value = '连接失败，请让玩家重新进入房间'
+    connectionStatus.value = hasTurnRelay.value
+      ? '连接失败，请让玩家重新进入房间'
+      : '直连受阻（跨网联机请在服务端配置 TURN 中继）'
     return
   }
   guestReconnectAttempts.set(peerId, attempt)
@@ -2192,6 +2336,35 @@ onBeforeUnmount(() => {
   50%      { transform: rotate(90deg); }
 }
 .toast { bottom: 60px; }
+
+.room-pw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: min(340px, calc(100vw - 48px));
+}
+.room-pw-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+}
+.room-pw-input {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+.room-pw-err {
+  margin: 0;
+  font-size: 12px;
+  color: #f87171;
+}
+.room-pw-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 
 .hint-enter-active, .hint-leave-active {
   transition: opacity 0.25s var(--ease-out), transform 0.25s var(--ease-out);

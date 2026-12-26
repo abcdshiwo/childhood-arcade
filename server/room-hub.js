@@ -67,25 +67,37 @@ export function getOnlinePeerCount(code) {
   return room ? room.peers.size : 0
 }
 
-export function addPeer(code, { user, ws, iceServers = [] }) {
+export function addPeer(code, { user, ws, iceServers = [], clientId = null }) {
   const room = rooms.get(code)
   if (!room) return null
 
-  if (user?.id) {
-    for (const existing of [...room.peers.values()]) {
-      if (existing.userId === user.id) {
-        try { existing.ws.close(4000, 'superseded') } catch {}
-        removePeer(code, existing.id)
-      }
+  const normalizedClientId =
+    typeof clientId === 'string' && clientId.trim() ? clientId.trim().slice(0, 64) : null
+
+  for (const existing of [...room.peers.values()]) {
+    const sameTabClient = Boolean(normalizedClientId && existing.clientId === normalizedClientId)
+    const legacySameUser = Boolean(
+      !normalizedClientId && !existing.clientId && user?.id && existing.userId === user.id,
+    )
+    if (sameTabClient || legacySameUser) {
+      try { existing.ws.close(4000, 'superseded') } catch {}
+      removePeer(code, existing.id)
     }
   }
 
   const peerId = nanoid(8)
   const userId = user?.id ?? null
-  const username = user?.username ?? `访客-${peerId.slice(0, 4)}`
-  const isHost = userId != null && userId === room.hostUserId
+  const activeHost = [...room.peers.values()].find((p) => p.isHost)
+  const isHost = Boolean(userId != null && userId === room.hostUserId && !activeHost)
   const isGuest = !userId
-  const peer = { id: peerId, userId, username, isHost, isGuest, ws }
+  const baseName = user?.username ?? `访客-${peerId.slice(0, 4)}`
+  let username = baseName
+  if (!isHost && user?.username) {
+    const sameAccountCount = [...room.peers.values()].filter((p) => p.userId === userId).length
+    if (sameAccountCount === 1) username = `${baseName} (2P)`
+    else if (sameAccountCount > 1) username = `${baseName} (${sameAccountCount + 1}P)`
+  }
+  const peer = { id: peerId, userId, username, isHost, isGuest, clientId: normalizedClientId, ws }
   room.peers.set(peerId, peer)
 
   // Auto-seat the first joining non-host player into P2 when play is enabled

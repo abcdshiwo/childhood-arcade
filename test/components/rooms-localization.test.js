@@ -103,4 +103,16 @@ describe('Rooms bilingual arcade titles', () => {
 
     expect(wrapper.text()).toContain('3 人在线')
   })
+
+  test('allows entering an open room while host is temporarily switching apps (hostOnline: false)', async () => {
+    harness.api.roomsPublic.mockResolvedValue({
+      rooms: [room({ id: 6, code: 'WAIT01', romId: 9, hostOnline: false })],
+    })
+    const wrapper = mountRooms()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('等待房主')
+    await wrapper.get('.list .row').trigger('click')
+    expect(harness.routerPush).toHaveBeenCalledWith('/play/9?room=WAIT01')
+  })
 })

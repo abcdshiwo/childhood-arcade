@@ -439,6 +439,7 @@ export function useWebRTC({
       answerTimer: null,
       disconnectTimer: null,
       pingTimer: null,
+      remoteStream: null,
       closed: false,
     }
     peers.set(peerId, entry)
@@ -449,7 +450,30 @@ export function useWebRTC({
       }
     }
     pc.ontrack = (ev) => {
-      if (isCurrentEntry(entry)) onRemoteStream?.(ev.streams[0])
+      if (!isCurrentEntry(entry)) return
+      let stream = ev.streams?.[0] || entry.remoteStream
+      if (!stream && typeof MediaStream === 'function') {
+        stream = new MediaStream()
+      }
+      if (
+        stream &&
+        ev.track &&
+        typeof stream.getTracks === 'function' &&
+        typeof stream.addTrack === 'function'
+      ) {
+        const hasTrack = stream
+          .getTracks()
+          .some((t) => t === ev.track || (t?.id && t.id === ev.track.id))
+        if (!hasTrack) {
+          try { stream.addTrack(ev.track) } catch {}
+        }
+      }
+      if (!stream) return
+      const isNewStream = entry.remoteStream !== stream
+      entry.remoteStream = stream
+      if (isNewStream) {
+        onRemoteStream?.(stream, entry.peerId)
+      }
     }
     pc.onconnectionstatechange = () => {
       if (!isCurrentEntry(entry)) return
@@ -634,6 +658,7 @@ export function useWebRTC({
     try { entry.pc.close() } catch {}
     entry.inputDc = null
     entry.controlsDc = null
+    entry.remoteStream = null
     entry.controlEpoch = null
     entry.controlSequence = 0
     entry.handledControlIds.clear()

@@ -79,7 +79,7 @@
                 :class="r.hostOnline === false ? '' : 'badge-success'"
               >
                 <span class="dot" :class="{ on: r.hostOnline, off: r.hostOnline === false }"></span>
-                {{ r.hostOnline === false ? '离线' : '在线' }}
+                {{ r.hostOnline === false ? '等待房主' : '在线' }}
               </span>
               <span v-if="r.onlineCount > 0" class="badge">{{ r.onlineCount }} 人在线</span>
               <span v-if="r.hasPassword" class="badge">需密码</span>
@@ -99,7 +99,7 @@
             </div>
           </div>
           <div class="row-actions">
-            <button class="btn btn-sm btn-primary" :disabled="r.hostOnline === false">
+            <button class="btn btn-sm btn-primary">
               {{ isAuthed ? '加入' : '围观' }}
             </button>
           </div>
@@ -150,7 +150,6 @@ async function load() {
 onMounted(load)
 
 function pickRoom(r) {
-  if (r.hostOnline === false) return
   if (r.hasPassword) pendingRoom.value = r
   else router.push(`/play/${r.romId}?room=${r.code}`)
 }
@@ -228,7 +227,7 @@ function roomTitle(room) {
 .row:last-child { border-radius: 0 0 var(--r-md) var(--r-md); border-bottom-width: 1px; }
 .row:only-child { border-radius: var(--r-md); }
 .row:hover { background: var(--bg-3); }
-.row.offline { opacity: 0.6; }
+.row.offline { opacity: 0.85; }
 .row.is-mine { border-left: 3px solid var(--accent); }
 
 .row-main { flex: 1; min-width: 0; }
