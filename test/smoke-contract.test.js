@@ -22,11 +22,13 @@ import {
   buildCaseProfilePath,
   buildRuntimeCase,
   classifyContentStatus,
+  contentNameFromStatus,
   createCanaryHtml,
   createRoutePolicy,
   inspectPng,
   normalizeRetryPolicy,
   resolveHeadlessShell,
+  runSmoke,
   shouldRetrySmokeResult,
   validateSmokeResult,
 } from '../tools/arcade-smoke/run-smoke.mjs'
@@ -216,6 +218,54 @@ test('runtime status rejects a contentless RetroArch menu while accepting active
   assert.deepEqual(classifyContentStatus('GET_STATUS PLAYING'), { state: 'playing', ready: true })
   assert.deepEqual(classifyContentStatus('GET_STATUS MENU'), { state: 'menu', ready: false })
   assert.deepEqual(classifyContentStatus(''), { state: 'unavailable', ready: false })
+})
+
+test('runtime smoke accepts a RetroArch status with a system-qualified content name', async (t) => {
+  assert.equal(contentNameFromStatus('GET_STATUS PLAYING arcade,kof97'), 'kof97')
+  assert.equal(contentNameFromStatus('GET_STATUS PLAYING, kof97.zip'), 'kof97')
+  if (!existsSync(HEADLESS_SHELL)) return
+  const root = mkdtempSync(join(tmpdir(), 'arcade-smoke-qualified-status-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  let evaluations = 0
+  const browserFactory = {
+    async launchPersistentContext() {
+      return {
+        async route() {},
+        on() {},
+        async newPage() {
+          return {
+            on() {},
+            async goto() {},
+            async waitForFunction() {},
+            async evaluate() {
+              evaluations += 1
+              return evaluations === 1 ? null : 'GET_STATUS PLAYING arcade,kof97'
+            },
+            async close() {},
+          }
+        },
+        async close() {},
+      }
+    },
+  }
+  const run = await runSmoke({
+    canary: false,
+    browserFactory,
+    executablePath: HEADLESS_SHELL,
+    outputRoot: root,
+    cases: [{
+      caseId: 'legacy-kof97',
+      candidateId: 'legacy:kof97',
+      logicalRomKey: 'legacy:rom:1',
+      buildFingerprint: 'a'.repeat(64),
+      coreArtifactFingerprint: 'b'.repeat(64),
+      html: '<!doctype html>',
+      requireContent: true,
+      expectedContentName: 'kof97',
+    }],
+  })
+  assert.equal(run.results[0].result, 'passed', JSON.stringify(run.results[0]))
+  assert.equal(run.results[0].contentStatus.contentName, 'kof97')
 })
 
 test('runtime cases require explicit build and core identities', (t) => {

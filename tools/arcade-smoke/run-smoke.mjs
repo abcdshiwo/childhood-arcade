@@ -562,9 +562,9 @@ export function classifyContentStatus(reply) {
   return { state: state || 'unavailable', ready }
 }
 
-function contentNameFromStatus(reply) {
+export function contentNameFromStatus(reply) {
   const normalized = String(reply || '').trim().toLowerCase()
-  const match = normalized.match(/\b(?:playing|paused|running)\s*,\s*([^,\s]+)/)
+  const match = normalized.match(/\b(?:playing|paused|running)(?:\s+[^,\s]+)?\s*,\s*([^,\s]+)/)
   return match ? match[1].replace(/\.zip$/, '') : null
 }
 

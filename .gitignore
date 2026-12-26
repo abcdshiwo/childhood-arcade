@@ -35,3 +35,4 @@ tools/arcade-smoke/results/
 tools/arcade-smoke/evidence/
 tools/arcade-smoke/screenshots/
 tools/arcade-smoke/downloads/
+.gstack/
