@@ -37,8 +37,8 @@
         <span v-if="titleEn" class="bar-title-en">{{ titleEn }}</span>
       </div>
       <span v-if="coreName" class="bar-core">{{ coreName }}</span>
-      <span class="playing-led" title="游戏运行中">
-        <span class="led-dot"></span>PLAYING
+      <span class="playing-led" :class="{ paused: isPaused }" :title="isPaused ? '已暂停' : '游戏运行中'">
+        <span class="led-dot"></span>{{ isPaused ? 'PAUSED' : 'PLAYING' }}
       </span>
     </div>
 
@@ -57,11 +57,36 @@
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
       <span class="bar-btn-label">CRT</span>
     </button>
-    <button v-if="canSave" class="bar-btn" @click="$emit('save-state')" aria-label="存档" title="快速存档">
+    <button
+      v-if="canSave"
+      class="bar-btn"
+      :class="{ active: savesOpen }"
+      data-testid="save-drawer-button"
+      aria-label="存档"
+      title="多槽位存档管理 (F2)"
+      @click="$emit('save-state')"
+    >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
     </button>
-    <button v-if="canSave" class="bar-btn" @click="$emit('load-state')" aria-label="读档" title="读取存档">
+    <button
+      v-if="canSave"
+      class="bar-btn"
+      data-testid="quick-load-button"
+      aria-label="读档"
+      title="快速读取最近存档 (F8)"
+      @click="$emit('load-state')"
+    >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+    </button>
+    <button
+      class="bar-btn bar-btn-controls"
+      :class="{ active: controlsOpen }"
+      data-testid="control-menu-button"
+      aria-label="控制菜单"
+      title="运行控制与音量"
+      @click="$emit('toggle-controls')"
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
     </button>
     <button class="bar-btn bar-btn-keys" @click="$emit('keys')" aria-label="按键设置" title="按键设置">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h.01M12 14h.01M16 14h.01"/></svg>
@@ -84,8 +109,11 @@ defineProps({
   arcadeControlsEnabled: { type: Boolean, default: false },
   canToggleCrt: { type: Boolean, default: false },
   crtEnabled: { type: Boolean, default: false },
+  isPaused: { type: Boolean, default: false },
+  controlsOpen: { type: Boolean, default: false },
+  savesOpen: { type: Boolean, default: false },
 })
-defineEmits(['back', 'fullscreen', 'keys', 'save-state', 'load-state', 'coin', 'start', 'toggle-crt'])
+defineEmits(['back', 'fullscreen', 'keys', 'save-state', 'load-state', 'coin', 'start', 'toggle-crt', 'toggle-controls'])
 
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -169,6 +197,14 @@ const canFullscreen = hasFs && !isIOS
   letter-spacing: 0.02em;
   flex-shrink: 0;
 }
+.playing-led.paused {
+  background: color-mix(in srgb, #f59e0b 20%, transparent);
+  color: #fbbf24;
+}
+.playing-led.paused .led-dot {
+  background: #fbbf24;
+  animation: none;
+}
 .led-dot {
   width: 6px; height: 6px;
   border-radius: 50%;
@@ -243,6 +279,7 @@ const canFullscreen = hasFs && !isIOS
   background: color-mix(in srgb, var(--accent) 32%, transparent);
   color: #fff;
 }
+.bar-btn.active,
 .bar-btn-crt.active {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);
@@ -269,15 +306,15 @@ const canFullscreen = hasFs && !isIOS
 }
 @media (max-width: 380px) {
   .player-bar {
-    gap: 4px;
-    padding: 6px 4px;
-    padding-right: calc(4px + env(safe-area-inset-right));
-    padding-left: calc(4px + env(safe-area-inset-left));
+    gap: 3px;
+    padding: 6px 3px;
+    padding-right: calc(3px + env(safe-area-inset-right));
+    padding-left: calc(3px + env(safe-area-inset-left));
   }
-  .bar-center { gap: 4px; }
+  .bar-center { gap: 3px; }
   .bar-badge { display: none; }
-  .bar-title { font-size: 12px; }
+  .bar-title { font-size: 11px; }
   .bar-title-en { font-size: 9px; }
-  .bar-btn { min-width: 30px; min-height: 34px; padding: 4px; }
+  .bar-btn { min-width: 28px; min-height: 32px; padding: 3px; }
 }
 </style>

@@ -40,13 +40,28 @@
         </div>
       </section>
 
-      <p class="is-note">键位保存在当前浏览器，重新进入游戏后生效。</p>
+      <p class="is-note">
+        键位保存在当前浏览器，重新进入游戏后生效。<template v-if="canHotApply">也可点击下方「保存并立即应用」保留当前进度即刻生效。</template>
+      </p>
 
       <footer class="is-foot">
         <button class="is-reset" @click="tab === 'kb' ? resetKeyboard() : resetGamepad()">
           重置{{ tab === 'kb' ? '键盘' : '手柄' }}
         </button>
-        <button class="is-done" @click="$emit('close')">完成</button>
+        <div class="is-foot-right">
+          <button
+            v-if="canHotApply && isDirty"
+            type="button"
+            class="is-apply"
+            data-testid="apply-input-now"
+            @click="$emit('apply-now')"
+          >
+            保存并立即应用
+          </button>
+          <button class="is-done" @click="$emit('close')">
+            {{ canHotApply && isDirty ? '稍后生效' : '完成' }}
+          </button>
+        </div>
       </footer>
     </div>
   </div>
@@ -63,10 +78,15 @@ import {
 } from '../composables/useInputMapping.js'
 import { getPlatform } from '../constants/platforms.js'
 
-const props = defineProps({ platform: { type: String, default: null } })
-defineEmits(['close'])
+const props = defineProps({
+  platform: { type: String, default: null },
+  canHotApply: { type: Boolean, default: false },
+})
+defineEmits(['close', 'apply-now'])
 
 const { mapping, setKeyboard, setGamepad, resetKeyboard, resetGamepad } = useInputMapping()
+const initialSnapshot = JSON.stringify(mapping.value)
+const isDirty = computed(() => JSON.stringify(mapping.value) !== initialSnapshot)
 const tab = ref('kb')
 const listening = ref(null)     // keyboard mode: button being re-bound
 const gpListening = ref(null)   // gamepad mode: button being re-bound
@@ -233,16 +253,19 @@ onBeforeUnmount(() => {
 }
 
 .is-foot {
-  display: flex; justify-content: space-between; gap: 8px;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
   padding: 12px 18px;
   border-top: 1px solid rgba(255,255,255,0.06);
 }
-.is-reset, .is-done {
+.is-foot-right { display: flex; align-items: center; gap: 8px; }
+.is-reset, .is-done, .is-apply {
   padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
   cursor: pointer; border: 0;
 }
 .is-reset { background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.8); }
 .is-reset:hover { background: rgba(255,255,255,0.14); }
+.is-apply { background: #6366f1; color: #fff; }
+.is-apply:hover { background: #4f46e5; }
 .is-done  { background: rgba(10,132,255,0.3); color: #fff; }
 .is-done:hover { background: rgba(10,132,255,0.45); }
 </style>

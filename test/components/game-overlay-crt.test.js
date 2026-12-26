@@ -66,9 +66,18 @@ describe('GameOverlay CRT control', () => {
     expect(wrapper.get('[data-testid="start-button"]').attributes('disabled')).toBeUndefined()
   })
 
+  test('exposes control-menu-button and reflects paused status', async () => {
+    const wrapper = mountOverlay({ isPaused: true })
+    expect(wrapper.text()).toContain('PAUSED')
+    const btn = wrapper.get('[data-testid="control-menu-button"]')
+    expect(btn.attributes('aria-label')).toBe('控制菜单')
+    await btn.trigger('click')
+    expect(wrapper.emitted('toggle-controls')).toHaveLength(1)
+  })
+
   test('keeps every icon control inside a 320px toolbar budget with accessible active text', () => {
     expect(overlaySource).toMatch(/\.bar-btn-crt\.active\s*\{[^}]*color:\s*#fff/s)
-    expect(overlaySource).toMatch(/@media \(max-width:\s*380px\)[\s\S]*\.player-bar\s*\{[^}]*gap:\s*4px[^}]*padding:\s*6px 4px/s)
-    expect(overlaySource).toMatch(/@media \(max-width:\s*380px\)[\s\S]*\.bar-btn\s*\{[^}]*min-width:\s*30px[^}]*padding:\s*4px/s)
+    expect(overlaySource).toMatch(/@media \(max-width:\s*380px\)[\s\S]*\.player-bar\s*\{[^}]*gap:\s*3px[^}]*padding:\s*6px 3px/s)
+    expect(overlaySource).toMatch(/@media \(max-width:\s*380px\)[\s\S]*\.bar-btn\s*\{[^}]*min-width:\s*28px[^}]*padding:\s*3px/s)
   })
 })

@@ -210,7 +210,9 @@ function loadMapping(userId) {
   } catch { return null }
 }
 function saveMapping(userId, mapping) {
-  localStorage.setItem(storageKey(userId), JSON.stringify(mapping))
+  try {
+    localStorage?.setItem?.(storageKey(userId), JSON.stringify(mapping))
+  } catch {}
 }
 
 const mapping = ref({ keyboard: { ...DEFAULT_KEYBOARD }, gamepad: { ...DEFAULT_GAMEPAD } })
