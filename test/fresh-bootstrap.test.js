@@ -96,14 +96,34 @@ test('seedBuiltinCores idempotently registers cores and platform BIOS files with
 
   const second = seedBuiltinCores(sqlite, { coresDir, biosDir, assetRoot })
   assert.deepEqual(second.seededCores, [])
+
+  // Ignore dotfiles / OS metadata files, and refresh builtin-seed contract when new BIOS files arrive
+  writeFileSync(join(biosDir, 'arcade', '.DS_Store'), Buffer.from('junk'))
+  writeFileSync(join(biosDir, 'arcade', 'Thumbs.db'), Buffer.from('junk'))
+  const metadataOnly = seedBuiltinCores(sqlite, { coresDir, biosDir, assetRoot })
+  assert.deepEqual(metadataOnly.seededCores, [])
+
+  writeFileSync(join(biosDir, 'arcade', 'pgm.zip'), Buffer.from('pgm-bios'))
+  const refreshed = seedBuiltinCores(sqlite, { coresDir, biosDir, assetRoot })
+  assert.deepEqual(refreshed.seededCores, ['fbneo'])
+  const activeFbneo = sqlite
+    .prepare("SELECT id, provenance_json FROM core_artifacts WHERE core_name = 'fbneo' AND is_enabled = 1")
+    .all()
+  assert.equal(activeFbneo.length, 1)
+  assert.deepEqual(
+    JSON.parse(activeFbneo[0].provenance_json).bios.members.map((m) => m.fileName),
+    ['neogeo.zip', 'pgm.zip'],
+  )
 })
 
-test('Docker and gitignore persist LIBRARY_ASSET_ROOT under /data and ignore local library-assets', () => {
+test('Docker, dockerignore, and gitignore persist LIBRARY_ASSET_ROOT under /data and exclude runtime assets from build context', () => {
   const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8')
   const entrypoint = readFileSync(new URL('../docker-entrypoint.sh', import.meta.url), 'utf8')
   const gitignore = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8')
+  const dockerignore = readFileSync(new URL('../.dockerignore', import.meta.url), 'utf8')
 
   assert.match(dockerfile, /LIBRARY_ASSET_ROOT=\/data\/library-assets/)
   assert.match(entrypoint, /\/data\/library-assets/)
   assert.match(gitignore, /^data\/library-assets\/$/m)
+  assert.match(dockerignore, /^data\/library-assets\/?$/m)
 })

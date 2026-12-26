@@ -28,7 +28,8 @@ export function publicationMode({
   if (
     isManualBuild &&
     !hasBatchReference &&
-    build.staticStatus === 'complete'
+    build.staticStatus === 'complete' &&
+    build.compatStatus === 'unverified'
   ) {
     return 'manual'
   }

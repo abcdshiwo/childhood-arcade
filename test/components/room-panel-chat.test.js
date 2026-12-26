@@ -38,6 +38,12 @@ describe('RoomPanel chat keyboard isolation', () => {
       expect(docKeyup).not.toHaveBeenCalled()
       expect(docKeypress).not.toHaveBeenCalled()
 
+      input.element.focus()
+      expect(document.activeElement).toBe(input.element)
+      await input.trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).not.toBe(input.element)
+      expect(docKeydown).not.toHaveBeenCalled()
+
       await input.setValue('w1 投币开打！')
       await wrapper.get('form.rp-input').trigger('submit')
       expect(wrapper.emitted('send')).toEqual([['w1 投币开打！']])

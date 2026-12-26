@@ -60,7 +60,7 @@
 | `sms` / `gamegear` | Master System / Game Gear | `genesis_plus_gx` | `gearsystem` | `.sms`, `.gg`, `.zip` |
 | `psx` | PlayStation 1 | `pcsx_rearmed` | — | `.bin`, `.cue`, `.chd`, `.pbp` |
 
-> 注：仓库已内置街机与 FDS 所需基础固件；如需游玩 PS1 游戏，可将自备 PSX BIOS 文件放入 `data/bios/psx/` 后重启服务自动纳管。
+> 注：仓库已预置街机、FDS 与 PS1 等平台基础固件；如需补充额外 BIOS 文件，放入 `data/bios/<平台目录>/` 后重启服务即可自动刷新内置核心的 BIOS 清单指纹。
 
 ---
 
@@ -126,7 +126,7 @@ npm start
 | `ADMIN_PASSWORD` | `admin123` | 空库首次启动自动创建的管理员初始密码 |
 | `COOKIE_SECURE` | `auto` | 会话 Cookie `Secure` 策略：`auto`（识别 HTTPS 与 `X-Forwarded-Proto`）、`true`、`false` |
 | `MAX_UPLOAD_BYTES` | `104857600` | 网页单文件上传体积上限（默认 100 MiB，前后端自动同步） |
-| `MAX_STATE_BYTES` | `33554432` | 单次云端即时存档体积上限（默认 32 MiB） |
+| `MAX_STATE_BYTES` | `8388608` | 单次云端即时存档体积上限（默认 8 MiB） |
 | `TURN_URLS` | 空 | 逗号分隔的 `turn:` / `turns:` 地址列表，配置后为联机房间下发穿透服务器 |
 | `TURN_SHARED_SECRET` | 空 | 与 Coturn `static-auth-secret` 对应的共享密钥，用于签发短期 HMAC 凭证 |
 | `TURN_CREDENTIAL_TTL_SECONDS` | `3600` | 动态 TURN 凭证有效期（秒，范围 `60`–`86400`） |

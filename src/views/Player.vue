@@ -1016,7 +1016,7 @@ onMounted(() => {
     showRotateHint.value = true
     setTimeout(() => { showRotateHint.value = false }, 3500)
   }
-  document.addEventListener('keydown', onKeyDown)
+  document.addEventListener('keydown', onKeyDown, true)
   loadMeta()
   // If the emulator still hasn't booted after 30 s, surface a "long load" hint
   // so the user knows they can refresh instead of staring at a spinner.
@@ -1033,7 +1033,7 @@ onBeforeUnmount(() => {
   releaseMappedPulses()
   clearGuestControlLocks()
   controlsChannelOpen.value = false
-  document.removeEventListener('keydown', onKeyDown)
+  document.removeEventListener('keydown', onKeyDown, true)
   document.removeEventListener('keydown', guestKeyHandler, true)
   document.removeEventListener('keyup', guestKeyHandler, true)
   if (slowTimer) { clearTimeout(slowTimer); slowTimer = null }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { createContentStore } from './content-store.js'
@@ -42,6 +42,8 @@ const CORE_BIOS_SUBDIRS = Object.freeze({
   pcsx_rearmed: ['psx'],
 })
 
+const IGNORED_BIOS_FILENAMES = new Set(['thumbs.db', 'desktop.ini'])
+
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
@@ -53,12 +55,49 @@ function collectBiosFiles(biosDir, coreName) {
     const dir = join(biosDir, sub)
     if (!existsSync(dir)) continue
     for (const entry of readdirSync(dir).sort((a, b) => a.localeCompare(b, 'en'))) {
+      if (entry.startsWith('.') || IGNORED_BIOS_FILENAMES.has(entry.toLowerCase())) continue
       const fullPath = join(dir, entry)
-      if (!statSync(fullPath).isFile()) continue
+      let st
+      try {
+        st = lstatSync(fullPath)
+      } catch {
+        continue
+      }
+      if (st.isSymbolicLink() || !st.isFile()) continue
       files.push({ fileName: entry, fullPath })
     }
   }
   return files.sort((a, b) => a.fileName.localeCompare(b.fileName, 'en'))
+}
+
+function previewBiosManifest(biosFiles) {
+  if (biosFiles.length === 0) return null
+  const members = biosFiles.map(({ fileName, fullPath }) => {
+    const bytes = readFileSync(fullPath)
+    const digest = sha256(bytes)
+    return {
+      fileName,
+      bytes,
+      sha256: digest,
+      fileSize: bytes.length,
+      filePath: `sha256/${digest.slice(0, 2)}/${digest}`,
+    }
+  })
+  const manifest = {
+    schemaVersion: 1,
+    kind: 'core-bios-manifest-v1',
+    members: members.map(({ fileName, sha256: memberSha, fileSize, filePath }) => ({
+      fileName,
+      sha256: memberSha,
+      fileSize,
+      filePath,
+    })),
+  }
+  return {
+    members,
+    manifest,
+    manifestSha256: hashCanonicalLibraryJson(manifest),
+  }
 }
 
 export function seedBuiltinCores(
@@ -74,10 +113,26 @@ export function seedBuiltinCores(
   const seededCores = []
 
   for (const coreName of BUILTIN_CORE_NAMES) {
-    const alreadyEnabled = sqlite
-      .prepare('SELECT id FROM core_artifacts WHERE core_name = ? AND is_enabled = 1 LIMIT 1')
-      .get(coreName)
-    if (alreadyEnabled) continue
+    const enabledRows = sqlite
+      .prepare(
+        'SELECT id, source_commit, bios_manifest_sha256 FROM core_artifacts WHERE core_name = ? AND is_enabled = 1',
+      )
+      .all(coreName)
+
+    // Never touch cores that already have an audited / non-builtin-seed enabled contract
+    if (enabledRows.some((row) => row.source_commit !== 'builtin-seed')) continue
+
+    const hasBiosSubdirs = Boolean(CORE_BIOS_SUBDIRS[coreName]?.length)
+    if (enabledRows.length > 0 && !hasBiosSubdirs) continue
+
+    const biosPreview = previewBiosManifest(collectBiosFiles(biosDir, coreName))
+    const expectedBiosManifestSha256 = biosPreview?.manifestSha256 ?? null
+    if (
+      enabledRows.length === 1 &&
+      (enabledRows[0].bios_manifest_sha256 ?? null) === expectedBiosManifestSha256
+    ) {
+      continue
+    }
 
     const jsPath = join(coresDir, `${coreName}.js`)
     const wasmPath = join(coresDir, `${coreName}.wasm`)
@@ -102,11 +157,10 @@ export function seedBuiltinCores(
       kind: 'core_wasm',
     })
 
-    const biosEntries = collectBiosFiles(biosDir, coreName).map(({ fileName, fullPath }) => {
-      const bytes = readFileSync(fullPath)
+    const biosEntries = (biosPreview?.members || []).map(({ fileName, bytes, sha256: digest }) => {
       const stored = contentStore.putBytes({
         bytes,
-        expectedSha256: sha256(bytes),
+        expectedSha256: digest,
         expectedSize: bytes.length,
         hashMode: 'raw',
         kind: 'bios',
@@ -114,22 +168,11 @@ export function seedBuiltinCores(
       return { fileName, bytes, stored }
     })
 
-    let biosManifest = null
     let biosManifestSha256 = null
     let storedBiosManifest = null
-    if (biosEntries.length > 0) {
-      biosManifest = {
-        schemaVersion: 1,
-        kind: 'core-bios-manifest-v1',
-        members: biosEntries.map(({ fileName, stored }) => ({
-          fileName,
-          sha256: stored.sha256,
-          fileSize: stored.fileSize,
-          filePath: stored.filePath,
-        })),
-      }
-      biosManifestSha256 = hashCanonicalLibraryJson(biosManifest)
-      const manifestBytes = Buffer.from(canonicalizeLibraryJson(biosManifest), 'utf8')
+    if (biosPreview) {
+      biosManifestSha256 = biosPreview.manifestSha256
+      const manifestBytes = Buffer.from(canonicalizeLibraryJson(biosPreview.manifest), 'utf8')
       storedBiosManifest = contentStore.putBytes({
         bytes: manifestBytes,
         expectedSha256: biosManifestSha256,
@@ -201,6 +244,12 @@ export function seedBuiltinCores(
             }
           : null,
       })
+
+      sqlite
+        .prepare(
+          "UPDATE core_artifacts SET is_enabled = 0 WHERE core_name = ? AND source_commit = 'builtin-seed' AND is_enabled = 1",
+        )
+        .run(coreName)
 
       const existingByFp = sqlite
         .prepare('SELECT id FROM core_artifacts WHERE artifact_fingerprint = ? LIMIT 1')

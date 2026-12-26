@@ -7,13 +7,20 @@ services:
     ports:
       - "3000:3000"
     environment:
-      # 100MB default upload cap
+      # 100MB default upload cap; 8MB default save-state cap
       MAX_UPLOAD_BYTES: "104857600"
+      # MAX_STATE_BYTES: "8388608"
+      # Content-addressed asset root inside container (persisted via /data volume)
+      # LIBRARY_ASSET_ROOT: "/data/library-assets"
       # Session cookie Secure mode: auto (default) | true | false
       COOKIE_SECURE: "auto"
       # First-boot admin defaults to admin / admin123 — change it immediately
       # after the first login via the profile menu.
       # ADMIN_USERNAME: admin
       # ADMIN_PASSWORD: your-strong-password
+      # Optional Coturn / TURN relay configuration for cross-ISP netplay:
+      # TURN_URLS: "turn:arcade.example.com:3478?transport=udp,turns:arcade.example.com:5349?transport=tcp"
+      # TURN_SHARED_SECRET: "replace-with-coturn-static-auth-secret"
+      # TURN_CREDENTIAL_TTL_SECONDS: "3600"
     volumes:
       - ./data:/data

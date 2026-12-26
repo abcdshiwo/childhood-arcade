@@ -49,6 +49,14 @@ export function bootstrapFreshDatabaseIfEmpty(
   sqlite.pragma('legacy_alter_table = ON')
   sqlite.exec('BEGIN IMMEDIATE')
   try {
+    for (const tableName of ['roms', 'rooms', 'save_states', 'favorites']) {
+      const rowCount = Number(
+        sqlite.prepare(`SELECT COUNT(*) AS count FROM ${tableName}`).get()?.count ?? 0,
+      )
+      if (rowCount !== 0) {
+        throw new Error(`fresh bootstrap refused non-empty table "${tableName}" (${rowCount} rows)`)
+      }
+    }
     sqlite
       .prepare(
         "UPDATE library_migration_state SET phase = 'backfilled' WHERE id = 1 AND phase = 'expanded'",

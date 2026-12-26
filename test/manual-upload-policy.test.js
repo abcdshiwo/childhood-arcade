@@ -193,4 +193,33 @@ test('regular user manual upload defaults private, can host rooms, and respects 
     body: JSON.stringify({ name: '应被拒绝的批量未验证房间', romId: batchRom.id }),
   })
   assert.equal(batchRoom.status, 409)
+
+  // Manual build with an accepted failed validation run (compatStatus='blocked') must also be blocked
+  const blockedUploadRes = await uploadNesRom(adminCookie, {
+    fileName: 'blocked_manual.nes',
+    title: '验证失败的手动上传',
+    isPublic: false,
+  })
+  const blockedRom = await blockedUploadRes.json()
+  const coreRow = sqlite.prepare('SELECT artifact_fingerprint FROM core_artifacts LIMIT 1').get()
+  sqlite.prepare(`
+    INSERT INTO build_validation_runs
+      (rom_build_id, browser_sha256, harness_version, core_artifact_fingerprint,
+       result, failure_code, acceptance, accepted_at, policy_version)
+    VALUES (?, ?, 'smoke-v1', ?, 'failed', 'BOOT_CRASH', 'accepted', unixepoch(), 'v1')
+  `).run(blockedRom.buildId, 'c'.repeat(64), coreRow.artifact_fingerprint)
+
+  const blockedPatch = await app.request(`http://192.168.1.20:3000/api/roms/${blockedRom.id}`, {
+    method: 'PATCH',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isPublic: true }),
+  })
+  assert.equal(blockedPatch.status, 409)
+
+  const blockedRoom = await app.request('http://192.168.1.20:3000/api/rooms', {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '应被拒绝的崩溃构建房间', romId: blockedRom.id }),
+  })
+  assert.equal(blockedRoom.status, 409)
 })

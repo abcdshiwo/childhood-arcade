@@ -37,7 +37,7 @@
             placeholder="说点什么…"
             maxlength="500"
             :disabled="!connected"
-            @keydown.stop
+            @keydown.stop="onInputKeydown"
             @keyup.stop
             @keypress.stop
           />
@@ -72,6 +72,12 @@ const sortedPeers = computed(() => {
   arr.sort((a, b) => (b.isHost ? 1 : 0) - (a.isHost ? 1 : 0))
   return arr
 })
+
+function onInputKeydown(e) {
+  if (e.key === 'Escape') {
+    e.currentTarget?.blur?.()
+  }
+}
 
 function submit() {
   const text = draft.value.trim()

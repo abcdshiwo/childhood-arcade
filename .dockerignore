@@ -3,8 +3,10 @@ node_modules
 dist
 
 # Runtime user data — lives in the /data volume, not the image
-# (keep data/bios so it can be seeded into the image)
+# (keep data/cores and data/bios so builtin artifacts are seeded into the image)
 data/app.db*
+data/library-assets
+data/roms
 data/uploads
 data/saves
 

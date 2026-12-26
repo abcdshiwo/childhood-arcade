@@ -722,12 +722,14 @@ romRoutes.post('/upload', requireAuth, async (c) => {
         }).returning().get()
       }
 
+      const effectiveIsPublic = initialIsPublic && isManualBuildDetails(build.staticFailureDetailsJson)
       tx.update(roms).set({
         title: titleResult.data,
         fileName: file.name,
         filePath: stored.filePath,
         fileSize: bytes.length,
-        isPublic: initialIsPublic,
+        versionLabel: parentRomId ? versionLabel : rom.versionLabel,
+        isPublic: effectiveIsPublic,
         activeBuildId: build.id,
         status: STATUS.normal,
       }).where(eq(roms.id, rom.id)).run()
