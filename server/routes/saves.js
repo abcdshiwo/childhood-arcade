@@ -1,12 +1,19 @@
 import { Hono } from 'hono'
-import { and, eq } from 'drizzle-orm'
-import { mkdirSync, unlinkSync, createReadStream, statSync } from 'node:fs'
+import { and, asc, eq } from 'drizzle-orm'
+import { createReadStream, existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { stream } from 'hono/streaming'
 import { db } from '../db/index.js'
 import { coreArtifacts, romBuilds, saveStates, roms, STATUS } from '../db/schema.js'
 import { requireAuth } from '../middleware/auth.js'
+
+export const SRAM_SLOT = -1
+export const MIN_STATE_SLOT = 0
+export const MAX_STATE_SLOT = 5
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024 // 2 MB
 
 const liveSave = (extra) =>
   extra ? and(eq(saveStates.status, STATUS.normal), extra) : eq(saveStates.status, STATUS.normal)
@@ -16,7 +23,39 @@ const MAX_STATE_BYTES = Number(process.env.MAX_STATE_BYTES) || 8 * 1024 * 1024 /
 
 export const saveRoutes = new Hono()
 
-function serialize(row) {
+export function parseSaveSlot(raw, { allowSram = true } = {}) {
+  if (raw === undefined || raw === null || raw === '') return 0
+  const normalized = String(raw).trim()
+  if (!/^-?\d+$/.test(normalized)) return null
+  const parsed = Number(normalized)
+  const minSlot = allowSram ? SRAM_SLOT : MIN_STATE_SLOT
+  if (!Number.isInteger(parsed) || parsed < minSlot || parsed > MAX_STATE_SLOT) {
+    return null
+  }
+  return parsed
+}
+
+function userBuildSaveDir(userId, buildFingerprint) {
+  return join(SAVES_DIR, String(userId), buildFingerprint)
+}
+
+function slotDataPath(userId, buildFingerprint, slot) {
+  const dir = userBuildSaveDir(userId, buildFingerprint)
+  return slot === SRAM_SLOT ? join(dir, 'sram.sav') : join(dir, `slot-${slot}.state`)
+}
+
+function slotThumbnailPath(userId, buildFingerprint, slot) {
+  if (slot < MIN_STATE_SLOT) return null
+  return join(userBuildSaveDir(userId, buildFingerprint), `slot-${slot}.png`)
+}
+
+function updatedVersionToken(updatedAt) {
+  if (updatedAt instanceof Date) return updatedAt.getTime()
+  const numeric = Number(updatedAt)
+  return Number.isFinite(numeric) ? numeric : 0
+}
+
+function serialize(row, extras = {}) {
   return {
     id: row.id,
     romId: row.romId,
@@ -27,6 +66,7 @@ function serialize(row) {
     slot: row.slot,
     size: row.fileSize,
     updatedAt: row.updatedAt,
+    ...extras,
   }
 }
 
@@ -73,21 +113,142 @@ function saveIdentityWhere(userId, buildId, slot) {
   ))
 }
 
-// List all saves for the current user
+// List all state saves for the current user (excludes internal SRAM slot = -1)
 saveRoutes.get('/mine', requireAuth, async (c) => {
   const me = c.get('user')
   const rows = await db.select().from(saveStates)
     .where(liveSave(eq(saveStates.userId, me.id)))
-  return c.json({ saves: rows.map(serialize) })
+  return c.json({ saves: rows.filter((r) => r.slot >= MIN_STATE_SLOT).map((r) => serialize(r)) })
 })
 
-// Get the save for a specific ROM + slot (returns binary blob)
+// List slot metadata + battery SRAM summary for a specific ROM + immutable build
+saveRoutes.get('/:romId/slots', requireAuth, async (c) => {
+  const me = c.get('user')
+  const romId = Number(c.req.param('romId'))
+  const buildId = positiveInteger(c.req.query('buildId'))
+  if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+
+  const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
+  if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
+
+  const rows = await db.select().from(saveStates)
+    .where(liveSave(and(
+      eq(saveStates.userId, me.id),
+      eq(saveStates.romBuildId, buildId),
+    )))
+    .orderBy(asc(saveStates.slot))
+
+  const sramRow = rows.find((r) => r.slot === SRAM_SLOT) || null
+  const sramExists = Boolean(sramRow && existsSync(sramRow.filePath))
+
+  const slots = rows
+    .filter((r) => r.slot >= MIN_STATE_SLOT && r.slot <= MAX_STATE_SLOT)
+    .map((row) => {
+      const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, row.slot)
+      const hasThumbnail = Boolean(thumbPath && existsSync(thumbPath))
+      const v = updatedVersionToken(row.updatedAt)
+      return serialize(row, {
+        hasThumbnail,
+        thumbnailUrl: hasThumbnail
+          ? `/api/saves/${romId}/thumbnail?buildId=${buildId}&slot=${row.slot}&v=${v}`
+          : null,
+      })
+    })
+
+  return c.json({
+    slots,
+    sram: sramExists
+      ? { exists: true, size: sramRow.fileSize, updatedAt: sramRow.updatedAt }
+      : { exists: false, size: null, updatedAt: null },
+  })
+})
+
+// Upload companion PNG thumbnail for an existing state slot (0..5)
+saveRoutes.put('/:romId/thumbnail', requireAuth, async (c) => {
+  const me = c.get('user')
+  const romId = Number(c.req.param('romId'))
+  const buildId = positiveInteger(c.req.query('buildId'))
+  const slot = parseSaveSlot(c.req.query('slot'), { allowSram: false })
+  if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+  if (slot === null) return c.json({ error: '无效的存档槽位' }, 400)
+
+  const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
+  if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
+
+  const row = (await db.select().from(saveStates)
+    .where(saveIdentityWhere(me.id, buildId, slot))
+    .limit(1))[0]
+  if (!row) return c.json({ error: '请先保存该槽位状态再上传缩略图' }, 404)
+
+  const buf = Buffer.from(await c.req.arrayBuffer())
+  if (buf.length < PNG_MAGIC.length || !buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    return c.json({ error: '缩略图必须为有效的 PNG 图像' }, 400)
+  }
+  if (buf.length > MAX_THUMBNAIL_BYTES) {
+    return c.json({ error: '缩略图超过 2MB 上限' }, 413)
+  }
+
+  const dir = userBuildSaveDir(me.id, resolved.build.buildFingerprint)
+  mkdirSync(dir, { recursive: true })
+  const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
+  await writeFile(thumbPath, buf)
+  const v = updatedVersionToken(row.updatedAt) || Date.now()
+  return c.json({
+    ok: true,
+    slot,
+    thumbnailUrl: `/api/saves/${romId}/thumbnail?buildId=${buildId}&slot=${slot}&v=${v}`,
+  })
+})
+
+// Stream companion PNG thumbnail for an existing state slot (0..5)
+saveRoutes.get('/:romId/thumbnail', requireAuth, async (c) => {
+  const me = c.get('user')
+  const romId = Number(c.req.param('romId'))
+  const buildId = positiveInteger(c.req.query('buildId'))
+  const slot = parseSaveSlot(c.req.query('slot'), { allowSram: false })
+  if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+  if (slot === null) return c.json({ error: '无效的存档槽位' }, 400)
+
+  const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
+  if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
+
+  const row = (await db.select().from(saveStates)
+    .where(saveIdentityWhere(me.id, buildId, slot))
+    .limit(1))[0]
+  if (!row) return c.json({ error: '无存档缩略图' }, 404)
+
+  const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
+  let st
+  try {
+    st = statSync(thumbPath)
+  } catch {
+    return c.json({ error: '无存档缩略图' }, 404)
+  }
+
+  c.header('Content-Type', 'image/png')
+  c.header('Content-Length', String(st.size))
+  c.header('Cache-Control', 'private, no-store')
+  return stream(c, async (s) => {
+    const rs = createReadStream(thumbPath)
+    await s.pipe(new ReadableStream({
+      start(controller) {
+        rs.on('data', (chunk) => controller.enqueue(chunk))
+        rs.on('end', () => controller.close())
+        rs.on('error', (err) => controller.error(err))
+      },
+    }))
+  })
+})
+
+// Get the save or SRAM for a specific ROM + slot (returns binary blob)
 saveRoutes.get('/:romId', requireAuth, async (c) => {
   const me = c.get('user')
   const romId = Number(c.req.param('romId'))
   const buildId = positiveInteger(c.req.query('buildId'))
-  const slot = Number(c.req.query('slot') || 0)
+  const slot = parseSaveSlot(c.req.query('slot'), { allowSram: true })
   if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+  if (slot === null) return c.json({ error: '无效的存档槽位' }, 400)
+
   const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
   if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
   const row = (await db.select().from(saveStates)
@@ -101,7 +262,7 @@ saveRoutes.get('/:romId', requireAuth, async (c) => {
 
   c.header('Content-Type', 'application/octet-stream')
   c.header('Content-Length', String(st.size))
-  c.header('X-Save-Updated-At', String(row.updatedAt instanceof Date ? Math.floor(row.updatedAt.getTime()/1000) : row.updatedAt))
+  c.header('X-Save-Updated-At', String(row.updatedAt instanceof Date ? Math.floor(row.updatedAt.getTime() / 1000) : row.updatedAt))
   return stream(c, async (s) => {
     const rs = createReadStream(row.filePath)
     await s.pipe(new ReadableStream({
@@ -114,26 +275,32 @@ saveRoutes.get('/:romId', requireAuth, async (c) => {
   })
 })
 
-// Upload / overwrite save for a ROM + slot (body is raw binary)
+// Upload / overwrite save or SRAM for a ROM + slot (body is raw binary)
 saveRoutes.post('/:romId', requireAuth, async (c) => {
   const me = c.get('user')
   const romId = Number(c.req.param('romId'))
   const buildId = positiveInteger(c.req.query('buildId'))
-  const slot = Number(c.req.query('slot') || 0)
+  const slot = parseSaveSlot(c.req.query('slot'), { allowSram: true })
   if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+  if (slot === null) return c.json({ error: '无效的存档槽位' }, 400)
 
   const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
   if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
 
   const buf = Buffer.from(await c.req.arrayBuffer())
   if (!buf.length) return c.json({ error: '空存档' }, 400)
-  if (buf.length > MAX_STATE_BYTES) return c.json({ error: `存档超过 ${Math.round(MAX_STATE_BYTES/1024/1024)}MB` }, 413)
+  if (buf.length > MAX_STATE_BYTES) return c.json({ error: `存档超过 ${Math.round(MAX_STATE_BYTES / 1024 / 1024)}MB` }, 413)
 
-  const userDir = join(SAVES_DIR, String(me.id), resolved.build.buildFingerprint)
+  const userDir = userBuildSaveDir(me.id, resolved.build.buildFingerprint)
   mkdirSync(userDir, { recursive: true })
-  const fileName = `slot-${slot}.state`
-  const filePath = join(userDir, fileName)
+  const filePath = slotDataPath(me.id, resolved.build.buildFingerprint, slot)
   await writeFile(filePath, buf)
+
+  // Clear any previous companion thumbnail so an overwritten state never pairs with a stale screenshot
+  const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
+  if (thumbPath) {
+    try { unlinkSync(thumbPath) } catch {}
+  }
 
   // Upsert DB row
   const existing = (await db.select().from(saveStates)
@@ -158,13 +325,15 @@ saveRoutes.post('/:romId', requireAuth, async (c) => {
   return c.json(serialize(row))
 })
 
-// Delete a save
+// Delete a save or SRAM slot
 saveRoutes.delete('/:romId', requireAuth, async (c) => {
   const me = c.get('user')
   const romId = Number(c.req.param('romId'))
   const buildId = positiveInteger(c.req.query('buildId'))
-  const slot = Number(c.req.query('slot') || 0)
+  const slot = parseSaveSlot(c.req.query('slot'), { allowSram: true })
   if (!buildId) return c.json({ error: '缺少有效的 buildId' }, 400)
+  if (slot === null) return c.json({ error: '无效的存档槽位' }, 400)
+
   const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
   if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
   const row = (await db.select().from(saveStates)
@@ -172,6 +341,10 @@ saveRoutes.delete('/:romId', requireAuth, async (c) => {
     .limit(1))[0]
   if (!row) return c.json({ ok: true })
   try { unlinkSync(row.filePath) } catch {}
+  const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
+  if (thumbPath) {
+    try { unlinkSync(thumbPath) } catch {}
+  }
   await db.update(saveStates).set({ status: STATUS.deleted }).where(eq(saveStates.id, row.id))
   return c.json({ ok: true })
 })

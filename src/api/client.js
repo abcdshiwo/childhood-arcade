@@ -56,6 +56,8 @@ export const api = {
 
   // saves
   savesMine: () => request('/api/saves/mine'),
+  saveSlots: (romId, buildId) =>
+    request(`/api/saves/${romId}/slots?buildId=${encodeURIComponent(buildId)}`),
   saveLoad: async (romId, buildId, slot = 0) => {
     const res = await fetch(
       `/api/saves/${romId}?buildId=${encodeURIComponent(buildId)}&slot=${encodeURIComponent(slot)}`,
@@ -79,6 +81,26 @@ export const api = {
     if (!res.ok) throw new Error(d?.error || `上传存档失败 (${res.status})`)
     return d
   },
+  saveThumbnailUpload: async (romId, buildId, slot, blob) => {
+    const res = await fetch(
+      `/api/saves/${romId}/thumbnail?buildId=${encodeURIComponent(buildId)}&slot=${encodeURIComponent(slot)}`,
+      {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'image/png' },
+        body: blob,
+      },
+    )
+    const d = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(d?.error || `上传存档缩略图失败 (${res.status})`)
+    return d
+  },
+  saveThumbnailUrl: (romId, buildId, slot, version = Date.now()) =>
+    `/api/saves/${romId}/thumbnail?buildId=${encodeURIComponent(buildId)}&slot=${encodeURIComponent(slot)}&v=${encodeURIComponent(version)}`,
+  saveDelete: (romId, buildId, slot = 0) =>
+    request(`/api/saves/${romId}?buildId=${encodeURIComponent(buildId)}&slot=${encodeURIComponent(slot)}`, {
+      method: 'DELETE',
+    }),
 
   // rooms
   roomsPublic: () => request('/api/rooms'),
