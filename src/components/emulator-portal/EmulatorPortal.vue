@@ -70,8 +70,8 @@ async function start() {
 
 onMounted(() => start())
 
-watch(() => props.volume, (v) => setVolume(v))
-watch(() => props.muted, (m) => setMuted(m))
+watch(() => props.volume, (v) => setVolume?.(v))
+watch(() => props.muted, (m) => setMuted?.(m))
 
 watch(() => [runtimeRomKey(props.rom), props.core, props.coreJsUrl, props.coreWasmUrl], async ([newKey, newCore, newJs, newWasm], [oldKey, oldCore, oldJs, oldWasm]) => {
   if (newKey === oldKey && newCore === oldCore && newJs === oldJs && newWasm === oldWasm) return

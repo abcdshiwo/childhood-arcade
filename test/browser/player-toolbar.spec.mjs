@@ -99,8 +99,11 @@ function browserHarnessPlugin(controlMessages) {
           coreArtifactFingerprint: 'toolbar-test-core', allowPlay: true,
         }),
         romBuild: async () => ({ build }),
+        saveSlots: async () => ({ slots: [], sram: { exists: false, size: null, updatedAt: null } }),
         saveUpload: async () => ({}),
-        saveLoad: async () => ({}),
+        saveThumbnailUpload: async () => ({}),
+        saveDelete: async () => ({ ok: true }),
+        saveLoad: async () => null,
       }
     `],
     ['test:auth', `
@@ -216,6 +219,9 @@ function browserHarnessPlugin(controlMessages) {
       if (
         source.endsWith('/components/emulator-portal/VirtualGamepad.vue')
         || source.endsWith('/components/emulator-portal/RoomPanel.vue')
+        || source.endsWith('/components/emulator-portal/SaveDrawer.vue')
+        || source.endsWith('/components/emulator-portal/ControlPopover.vue')
+        || source.endsWith('/components/emulator-portal/KeymapHintOverlay.vue')
         || source.endsWith('/components/InputSettings.vue')
       ) return '\0test:empty-component'
       return null
@@ -317,7 +323,7 @@ function assertPulse(events, { key, code }) {
   assert.ok(documentEvents[1].at - documentEvents[0].at >= 140, 'document pulse released too early')
 }
 
-test('320px arcade toolbar keeps all eight controls inside its rendered bounds', async (t) => {
+test('320px arcade toolbar keeps all nine controls inside its rendered bounds', async (t) => {
   const server = await startTestServer()
   t.after(() => server.close())
   const browser = await chromium.launch({ headless: true })
@@ -332,7 +338,7 @@ test('320px arcade toolbar keeps all eight controls inside its rendered bounds',
   const labels = await toolbar.locator('button').evaluateAll((buttons) => (
     buttons.map((button) => button.getAttribute('aria-label'))
   ))
-  assert.deepEqual(labels, ['返回', '投币', '开始', 'CRT 滤镜', '存档', '读档', '按键设置', '全屏'])
+  assert.deepEqual(labels, ['返回', '投币', '开始', 'CRT 滤镜', '存档', '读档', '控制菜单', '按键设置', '全屏'])
 
   const layout = await toolbar.evaluate((element) => {
     const bounds = element.getBoundingClientRect()
