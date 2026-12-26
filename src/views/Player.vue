@@ -193,6 +193,7 @@
       :is-fast-forward="emulatorFastForward"
       :can-control-emulation="!isGuestMode && booted"
       :can-fast-forward="!isRoomMode && !isGuestMode && booted"
+      :show-local-arcade-multiplayer="isArcade && !isRoomMode && booted"
       @close="showControls = false; refocusEmulatorCanvas()"
       @toggle-pause="onTogglePause"
       @toggle-mute="onToggleMute"
@@ -200,11 +201,13 @@
       @toggle-fast-forward="onToggleFastForward"
       @reset-game="onResetGame"
       @show-keymap-hint="openKeymapHintFromMenu"
+      @arcade-player-control="pressLocalPlayerArcadeControl"
     />
 
     <InputSettings
       v-if="showInput"
       :platform="romMeta?.platform"
+      :is-guest-mode="Boolean(isGuestMode)"
       :can-hot-apply="booted && !isGuestMode && !applyingInput"
       @close="showInput = false; refocusEmulatorCanvas()"
       @apply-now="onHotApplyInput"
@@ -228,6 +231,8 @@ import {
 import { coreDisplayName } from '../constants/cores.js'
 import {
   useInputMapping,
+  DEFAULT_PLAYER2_KEYBOARD,
+  UNASSIGNED_JOYPAD_INDEX,
   buildPlayer2KeyMap,
   buildPlayer2RetroarchConfig,
   keyboardEventInit,
@@ -251,8 +256,14 @@ const router = useRouter()
 const route = useRoute()
 const { retroarchConfig: inputCfg, mapping } = useInputMapping()
 const { isAuthed, loading: authLoading } = useAuth()
-const player1KeyMap = shallowRef({ ...mapping.value.keyboard })
-const player2KeyMap = shallowRef(buildPlayer2KeyMap(mapping.value.keyboard))
+const player1KeyMap = shallowRef({ ...(mapping.value?.players?.[1]?.keyboard || mapping.value?.keyboard || {}) })
+const player2KeyMap = shallowRef(buildPlayer2KeyMap(player1KeyMap.value))
+const localPlayerKeyMaps = shallowRef({
+  1: player1KeyMap.value,
+  2: { ...(mapping.value?.players?.[2]?.keyboard || DEFAULT_PLAYER2_KEYBOARD) },
+  3: { ...(mapping.value?.players?.[3]?.keyboard || {}) },
+  4: { ...(mapping.value?.players?.[4]?.keyboard || {}) },
+})
 
 // -- State --
 const playerRef = ref(null)
@@ -428,6 +439,17 @@ function pressArcadeControl(button) {
   refocusEmulatorCanvas()
 }
 
+function pressLocalPlayerArcadeControl({ player, button }) {
+  if (!arcadeControlsEnabled.value || isRoomMode) return
+  const keyMap = localPlayerKeyMaps.value?.[player]
+  if (keyMap?.[button]) {
+    startMappedPulse(`p${player}`, keyMap, button)
+  } else {
+    portalRef.value?.pressButton?.(button, player, CONTROL_PULSE_MS)
+  }
+  refocusEmulatorCanvas()
+}
+
 // WebRTC
 let rtc = null
 
@@ -474,8 +496,15 @@ const emulatorReady = computed(() => (
 ))
 
 function freezeBootMappings() {
-  player1KeyMap.value = { ...(mapping.value.keyboard || {}) }
+  const players = mapping.value?.players
+  player1KeyMap.value = { ...(players?.[1]?.keyboard || mapping.value?.keyboard || {}) }
   player2KeyMap.value = buildPlayer2KeyMap(player1KeyMap.value)
+  localPlayerKeyMaps.value = {
+    1: player1KeyMap.value,
+    2: { ...(players?.[2]?.keyboard || DEFAULT_PLAYER2_KEYBOARD) },
+    3: { ...(players?.[3]?.keyboard || {}) },
+    4: { ...(players?.[4]?.keyboard || {}) },
+  }
 }
 
 watch(emulatorReady, (ready, wasReady) => {
@@ -617,11 +646,16 @@ watch(authLoading, (loading) => {
     freezeBootMappings()
   }
 }, { flush: 'sync' })
-// Merge P2 bindings when hosting netplay so guest input maps cleanly.
+// Merge P2 bindings when hosting netplay so guest input maps cleanly without
+// letting a local gamepad hijack the remote guest's Player 2 slot.
 const retroarchConfig = computed(() => {
   const base = inputCfg.value || {}
   if (isRoomMode && signalMe.value?.isHost) {
-    return { ...base, ...buildPlayer2RetroarchConfig(player2KeyMap.value) }
+    return {
+      ...base,
+      ...buildPlayer2RetroarchConfig(player2KeyMap.value),
+      input_player2_joypad_index: UNASSIGNED_JOYPAD_INDEX,
+    }
   }
   return base
 })
@@ -1445,7 +1479,35 @@ function guestButtonInterceptor(action, button) {
   return true
 }
 
-useGamepads({ onButton: guestButtonInterceptor })
+const anyOverlayOpen = computed(() => Boolean(
+  showInput.value || showControls.value || showSaves.value || showRoom.value,
+))
+
+const gamepadMode = computed(() => {
+  if (anyOverlayOpen.value) return 'paused'
+  return isGuestMode.value ? 'guest' : 'native'
+})
+
+function onGamepadMenuChord() {
+  if (showInput.value) {
+    showInput.value = false
+    refocusEmulatorCanvas()
+    return
+  }
+  if (showSaves.value) {
+    showSaves.value = false
+    refocusEmulatorCanvas()
+    return
+  }
+  toggleControlsMenu()
+}
+
+useGamepads({
+  mode: gamepadMode,
+  guestPadIndex: computed(() => mapping.value?.players?.[1]?.padIndex ?? null),
+  onButton: guestButtonInterceptor,
+  onMenuToggle: onGamepadMenuChord,
+})
 
 // Re-fetch when the route id changes (e.g. user picked a different version
 // from the top-bar switcher — same component, same view, new rom id).

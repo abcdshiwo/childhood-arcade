@@ -28,6 +28,30 @@
         />
       </div>
 
+      <div v-if="showLocalArcadeMultiplayer" class="cp-section cp-mp-arcade">
+        <div class="cp-mp-title">本地双人 / 多人上机</div>
+        <div class="cp-mp-grid">
+          <template v-for="p in [2, 3, 4]" :key="p">
+            <button
+              type="button"
+              class="cp-mp-btn"
+              :data-testid="`arcade-p${p}-coin`"
+              @click="$emit('arcade-player-control', { player: p, button: 'select' })"
+            >
+              {{ p }}P 投币
+            </button>
+            <button
+              type="button"
+              class="cp-mp-btn"
+              :data-testid="`arcade-p${p}-start`"
+              @click="$emit('arcade-player-control', { player: p, button: 'start' })"
+            >
+              {{ p }}P 开始
+            </button>
+          </template>
+        </div>
+      </div>
+
       <div class="cp-actions">
         <button
           v-if="canControlEmulation"
@@ -88,6 +112,7 @@ const props = defineProps({
   isFastForward: { type: Boolean, default: false },
   canControlEmulation: { type: Boolean, default: true },
   canFastForward: { type: Boolean, default: true },
+  showLocalArcadeMultiplayer: { type: Boolean, default: false },
 })
 
 const emit = defineEmits([
@@ -98,6 +123,7 @@ const emit = defineEmits([
   'toggle-fast-forward',
   'reset-game',
   'show-keymap-hint',
+  'arcade-player-control',
 ])
 
 const resetArmed = ref(false)
@@ -186,6 +212,30 @@ onBeforeUnmount(disarmReset)
   width: 100%;
   accent-color: #6366f1;
   cursor: pointer;
+}
+.cp-mp-title {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+  margin-bottom: 6px;
+}
+.cp-mp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+.cp-mp-btn {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f5f5f7;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.cp-mp-btn:hover {
+  background: rgba(99, 102, 241, 0.25);
+  border-color: rgba(99, 102, 241, 0.5);
 }
 .cp-actions {
   display: flex;

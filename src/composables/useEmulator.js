@@ -303,6 +303,15 @@ export function useEmulator({
     isPaused.value = false
   }
 
+  async function pressButton(button, player = 1, durationMs = 150) {
+    if (!instance.value || !button) return false
+    if (typeof instance.value.press === 'function') {
+      await instance.value.press({ button, player, time: durationMs })
+      return true
+    }
+    return false
+  }
+
   function setFastForward(enabled) {
     const next = Boolean(enabled)
     if (!instance.value || isFastForward.value === next) return
@@ -414,6 +423,7 @@ export function useEmulator({
     resume,
     togglePause,
     restart,
+    pressButton,
     setFastForward,
     toggleFastForward,
     setVolume,
