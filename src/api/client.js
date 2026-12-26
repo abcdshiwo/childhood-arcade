@@ -42,6 +42,17 @@ export const api = {
   romsPublic: () => request('/api/roms/public'),
   romsFavorites: () => request('/api/roms/favorites'),
   romUpload: (fd) => request('/api/roms/upload', { method: 'POST', formData: fd }),
+  romUploadThumbnail: async (id, blobOrFile) => {
+    const res = await fetch(`/api/roms/${encodeURIComponent(id)}/thumbnail`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': blobOrFile?.type || 'image/png' },
+      body: blobOrFile,
+    })
+    const d = await res.json().catch(() => null)
+    if (!res.ok) throw new Error(d?.error || `上传封面失败 (${res.status})`)
+    return d
+  },
   romUpdate: (id, patch) => request(`/api/roms/${id}`, { method: 'PATCH', body: patch }),
   romDelete: (id, { permanent = false } = {}) =>
     request(`/api/roms/${id}${permanent ? '?permanent=1' : ''}`, { method: 'DELETE' }),

@@ -253,6 +253,62 @@ export function useEmulator({
     return bundle?.state ?? null
   }
 
+  async function captureCoverBlob() {
+    const inst = instance.value
+    if (!inst) return null
+    let rawBlob = null
+    if (typeof inst.screenshot === 'function') {
+      try {
+        rawBlob = await inst.screenshot()
+      } catch {}
+    }
+    if (!rawBlob && typeof canvasElement?.toBlob === 'function') {
+      rawBlob = await new Promise((resolve) => {
+        try {
+          canvasElement.toBlob((blob) => resolve(blob || null), 'image/png')
+        } catch {
+          resolve(null)
+        }
+      })
+    }
+    if (!rawBlob && typeof inst.saveState === 'function') {
+      try {
+        rawBlob = (await saveStateBundle())?.thumbnail ?? null
+      } catch {}
+    }
+    if (!rawBlob) return null
+
+    if (
+      typeof createImageBitmap === 'function' &&
+      typeof documentRef?.createElement === 'function'
+    ) {
+      try {
+        const bmp = await createImageBitmap(rawBlob)
+        const maxSide = Math.max(bmp.width || 0, bmp.height || 0)
+        if (maxSide > 640) {
+          const scale = 640 / maxSide
+          const w = Math.max(1, Math.round(bmp.width * scale))
+          const h = Math.max(1, Math.round(bmp.height * scale))
+          const off = documentRef.createElement('canvas')
+          off.width = w
+          off.height = h
+          const ctx = off.getContext?.('2d')
+          if (ctx && typeof off.toBlob === 'function') {
+            ctx.imageSmoothingEnabled = false
+            ctx.drawImage(bmp, 0, 0, w, h)
+            const resized = await new Promise((resolve) =>
+              off.toBlob((b) => resolve(b || null), 'image/png'),
+            )
+            bmp.close?.()
+            if (resized) return resized
+          }
+        }
+        bmp.close?.()
+      } catch {}
+    }
+    return rawBlob
+  }
+
   async function loadState(blobOrArrayBuffer) {
     if (!instance.value) return
     await instance.value.loadState(blobOrArrayBuffer)
@@ -417,6 +473,7 @@ export function useEmulator({
     boot,
     saveState,
     saveStateBundle,
+    captureCoverBlob,
     loadState,
     extractSram,
     pause,

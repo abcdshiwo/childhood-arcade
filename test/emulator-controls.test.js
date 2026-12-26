@@ -278,3 +278,41 @@ test('useEmulator closes captured AudioContext on destroy to prevent WebAudio ha
     globalThis.AudioContext = origAudioCtx
   }
 })
+
+test('useEmulator.captureCoverBlob captures current screenshot frame as PNG Blob', async () => {
+  const canvasEl = {
+    style: {},
+    isConnected: true,
+    setAttribute() {},
+    classList: { add() {} },
+    focus() {},
+    remove() {},
+  }
+  const emu = useEmulator({
+    documentRef: { fullscreenElement: null, createElement: () => ({ ...canvasEl, style: {} }) },
+    navigatorRef: {},
+    prepare: async () => ({
+      getCanvas: () => canvasEl,
+      async start() {},
+      async exit() {},
+      async screenshot() {
+        return new Blob(['PNG-FRAME-BYTES'], { type: 'image/png' })
+      },
+    }),
+    registerBeforeUnmount: () => {},
+  })
+  emu.wrapperRef.value = { append() {} }
+
+  assert.equal(await emu.captureCoverBlob(), null)
+
+  await emu.boot({
+    core: 'fceumm',
+    coreJsUrl: '/fceumm.js',
+    coreWasmUrl: '/fceumm.wasm',
+    rom: { fileName: 'a.nes', fileContent: new Uint8Array([1]) },
+  })
+  const cover = await emu.captureCoverBlob()
+  assert.ok(cover instanceof Blob)
+  assert.equal(cover.type, 'image/png')
+  assert.equal(await cover.text(), 'PNG-FRAME-BYTES')
+})

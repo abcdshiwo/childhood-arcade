@@ -44,7 +44,40 @@ import { getMaxUploadBytes, getSetting } from './settings.js'
 
 const ASSET_ROOT = resolve(process.env.LIBRARY_ASSET_ROOT || 'data/library-assets')
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
 const contentStore = createContentStore({ root: ASSET_ROOT })
+
+function detectThumbnailMime(bytes) {
+  if (!bytes || bytes.length < 12) return null
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png'
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+  return null
+}
 
 const PLATFORM_DEFAULT_CORE = Object.freeze({
   arcade: 'fbneo',
@@ -779,6 +812,153 @@ romRoutes.patch('/:id', requireAuth, async (c) => {
     await db.update(roms).set(patch).where(eq(roms.id, id))
   }
   return c.json(await serializeRomById(id))
+})
+
+romRoutes.post('/:id/thumbnail', requireAuth, async (c) => {
+  const user = c.get('user')
+  const id = Number(c.req.param('id'))
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: '不存在' }, 404)
+
+  const rom = (await db.select().from(roms).where(liveRom(eq(roms.id, id))).limit(1))[0]
+  if (!rom) return c.json({ error: '不存在' }, 404)
+  if (rom.userId !== user.id && user.role !== 'admin') {
+    return c.json({ error: 'forbidden' }, 403)
+  }
+
+  const contentType = String(c.req.header('content-type') || '').toLowerCase()
+  let bytes
+  if (contentType.includes('multipart/form-data')) {
+    const body = await c.req.parseBody({ all: false })
+    const file = body.file
+    if (!file || typeof file === 'string') return c.json({ error: '未收到封面文件' }, 400)
+    if (file.size > MAX_THUMBNAIL_BYTES) {
+      return c.json({ error: '封面图片不能超过 5MB' }, 413)
+    }
+    bytes = Buffer.from(await file.arrayBuffer())
+  } else {
+    const raw = await c.req.arrayBuffer()
+    if (!raw || raw.byteLength === 0) return c.json({ error: '未收到封面数据' }, 400)
+    if (raw.byteLength > MAX_THUMBNAIL_BYTES) {
+      return c.json({ error: '封面图片不能超过 5MB' }, 413)
+    }
+    bytes = Buffer.from(raw)
+  }
+
+  if (bytes.length > MAX_THUMBNAIL_BYTES) {
+    return c.json({ error: '封面图片不能超过 5MB' }, 413)
+  }
+
+  const mimeType = detectThumbnailMime(bytes)
+  if (!mimeType) {
+    return c.json({ error: '仅支持 PNG、JPG 或 WebP 格式图片' }, 400)
+  }
+
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  let mutationLock
+  try {
+    mutationLock = contentStore.acquireMutationLock({
+      operation: 'manual-thumbnail',
+      userId: user.id,
+      romId: id,
+    })
+  } catch (error) {
+    if (/content mutation lock already exists/i.test(error.message)) {
+      return c.json({ error: '内容库正在维护，请稍后重试' }, 503)
+    }
+    throw error
+  }
+
+  try {
+    const stored = contentStore.putBytes({
+      bytes,
+      expectedSha256: sha256,
+      expectedSize: bytes.length,
+      kind: 'thumbnail',
+    })
+
+    let prunedAssetIds = []
+    let keptAssetId = null
+    try {
+      const txResult = db.transaction((tx) => {
+        const currentRom = tx.select().from(roms).where(liveRom(eq(roms.id, id))).limit(1).get()
+        if (!currentRom) throw new Error('ROM_NOT_FOUND')
+
+        let asset = tx.select().from(assets).where(eq(assets.sha256, stored.sha256)).limit(1).get()
+        if (asset && asset.kind !== 'thumbnail') {
+          throw new Error('ASSET_KIND_CONFLICT')
+        }
+        if (!asset) {
+          asset = tx.insert(assets).values({
+            kind: 'thumbnail',
+            filePath: stored.filePath,
+            mimeType,
+            fileSize: stored.fileSize,
+            sha256: stored.sha256,
+          }).returning().get()
+        }
+
+        const oldManualRefs = tx.select().from(romAssetRefs).where(and(
+          eq(romAssetRefs.romId, id),
+          isNull(romAssetRefs.importBatchId),
+        )).all()
+
+        const existingSameRef = oldManualRefs.find(
+          (r) => r.id === currentRom.activeThumbnailRefId && r.assetId === asset.id,
+        )
+        const activeRef = existingSameRef || tx.insert(romAssetRefs).values({
+          romId: id,
+          assetId: asset.id,
+          matchKind: 'exact',
+          sourceSetName: currentRom.setNameNormalized,
+          sourceFileSha256: stored.sha256,
+          importBatchId: null,
+        }).returning().get()
+
+        tx.update(roms).set({
+          activeThumbnailRefId: activeRef.id,
+          updatedAt: new Date(),
+        }).where(eq(roms.id, id)).run()
+
+        const supersededRefs = oldManualRefs.filter((r) => r.id !== activeRef.id)
+        if (supersededRefs.length > 0) {
+          tx.delete(romAssetRefs)
+            .where(inArray(romAssetRefs.id, supersededRefs.map((r) => r.id)))
+            .run()
+        }
+
+        return {
+          assetId: asset.id,
+          prunedAssetIds: [...new Set(supersededRefs.map((r) => r.assetId))],
+        }
+      })
+      keptAssetId = txResult.assetId
+      prunedAssetIds = txResult.prunedAssetIds
+    } catch (error) {
+      contentStore.cleanupCreated([stored], {
+        isReferenced: () => Boolean(
+          db.select({ id: assets.id }).from(assets).where(eq(assets.sha256, stored.sha256)).limit(1).get(),
+        ),
+      })
+      if (error.message === 'ROM_NOT_FOUND') return c.json({ error: '不存在' }, 404)
+      if (error.message === 'ASSET_KIND_CONFLICT') {
+        return c.json({ error: '图片哈希与既有非封面资产冲突' }, 409)
+      }
+      throw error
+    }
+
+    for (const oldAssetId of prunedAssetIds) {
+      if (oldAssetId === keptAssetId) continue
+      if (await assetStillReferenced(oldAssetId)) continue
+      const oldAsset = (await db.select().from(assets).where(eq(assets.id, oldAssetId)).limit(1))[0]
+      if (!oldAsset) continue
+      try { unlinkSync(resolveAssetPath(oldAsset)) } catch {}
+      await db.delete(assets).where(eq(assets.id, oldAssetId))
+    }
+
+    return c.json(await serializeRomById(id))
+  } finally {
+    mutationLock.release()
+  }
 })
 
 async function hardDeleteBlocker(rom, builds) {
