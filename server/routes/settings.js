@@ -5,9 +5,21 @@ import { settings } from '../db/schema.js'
 import { requireAdmin } from '../middleware/auth.js'
 
 // Keys exposed to anonymous clients
-const PUBLIC_KEYS = new Set(['siteTitle', 'siteSubtitle', 'netplayEnabled', 'guestPlayEnabled'])
+const PUBLIC_KEYS = new Set([
+  'siteTitle',
+  'siteSubtitle',
+  'netplayEnabled',
+  'guestPlayEnabled',
+  'allowUserPublicUpload',
+])
 // Keys admins are allowed to write
-const WRITABLE_KEYS = new Set(['siteTitle', 'siteSubtitle', 'netplayEnabled', 'guestPlayEnabled'])
+const WRITABLE_KEYS = new Set([
+  'siteTitle',
+  'siteSubtitle',
+  'netplayEnabled',
+  'guestPlayEnabled',
+  'allowUserPublicUpload',
+])
 
 const DEFAULTS = {
   siteTitle: '童年游戏厅',
@@ -16,6 +28,13 @@ const DEFAULTS = {
   // When '1', anonymous visitors can boot any public ROM (no save / no netplay).
   // Default off — admins opt in.
   guestPlayEnabled: '0',
+  // When '1', regular users may publish their own manual web uploads.
+  allowUserPublicUpload: '0',
+}
+
+export function getMaxUploadBytes(env = process.env) {
+  const parsed = Number(env.MAX_UPLOAD_BYTES)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 100 * 1024 * 1024
 }
 
 // --- Low-level helpers (reused by other server modules) ---
@@ -42,6 +61,7 @@ publicSettingsRoutes.get('/', async (c) => {
   const all = await getAll()
   const out = {}
   for (const k of PUBLIC_KEYS) out[k] = all[k]
+  out.maxUploadBytes = getMaxUploadBytes()
   return c.json(out)
 })
 

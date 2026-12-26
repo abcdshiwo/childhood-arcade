@@ -30,15 +30,18 @@ import {
   computeCompatibilityStatus,
 } from '../services/build-contract.js'
 import { createContentStore } from '../services/content-store.js'
-import { experimentalPublicationEnabled, publicationMode } from '../services/publication-policy.js'
+import {
+  canPublishManualRom,
+  isManualBuildDetails,
+  publicationMode,
+} from '../services/publication-policy.js'
 import {
   countAssetReferences,
   hashCanonicalLibraryJson,
 } from '../services/library-service.js'
-import { getSetting } from './settings.js'
+import { getMaxUploadBytes, getSetting } from './settings.js'
 
 const ASSET_ROOT = resolve(process.env.LIBRARY_ASSET_ROOT || 'data/library-assets')
-const MAX_SIZE = Number(process.env.MAX_UPLOAD_BYTES) || 100 * 1024 * 1024
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 const contentStore = createContentStore({ root: ASSET_ROOT })
 
@@ -228,12 +231,12 @@ async function hydrateBuilds(buildIds) {
   )
   const assetById = new Map(archiveAssets.map((asset) => [asset.id, asset]))
   const validationByBuild = await acceptedResults(uniqueBuildIds)
-  const importedBuildIds = experimentalPublicationEnabled()
-    ? new Set((await db.select({ buildId: batchBuildRefs.romBuildId })
+  const importedBuildIds = new Set(
+    (await db.select({ buildId: batchBuildRefs.romBuildId })
       .from(batchBuildRefs)
       .where(inArray(batchBuildRefs.romBuildId, uniqueBuildIds)))
-      .map(({ buildId }) => buildId))
-    : new Set()
+      .map(({ buildId }) => buildId),
+  )
   const result = new Map()
 
   for (const root of rootBuilds) {
@@ -248,6 +251,7 @@ async function hydrateBuilds(buildIds) {
       rom,
       build: { staticStatus: root.staticStatus, compatStatus },
       hasBatchReference: importedBuildIds.has(root.id),
+      isManualBuild: isManualBuildDetails(root.staticFailureDetailsJson),
     })
     const chain = []
     if (root.archiveLayout === 'split') {
@@ -564,8 +568,9 @@ romRoutes.post('/upload', requireAuth, async (c) => {
   const body = await c.req.parseBody({ all: false })
   const file = body.file
   if (!file || typeof file === 'string') return c.json({ error: '未收到文件' }, 400)
-  if (file.size > MAX_SIZE) {
-    return c.json({ error: `文件超过 ${Math.max(1, Math.round(MAX_SIZE / 1024 / 1024))}MB` }, 413)
+  const maxUploadBytes = getMaxUploadBytes()
+  if (file.size > maxUploadBytes) {
+    return c.json({ error: `文件超过 ${Math.max(1, Math.round(maxUploadBytes / 1024 / 1024))}MB` }, 413)
   }
   const platform = String(body.platform || '')
   if (!ALLOWED_PLATFORMS.has(platform)) return c.json({ error: '不支持的平台' }, 400)
@@ -608,6 +613,10 @@ romRoutes.post('/upload', requireAuth, async (c) => {
       versionLabel = String(body.versionLabel || '').trim().slice(0, 64) || '变体'
     }
   }
+
+  const requestedPublic = ['true', '1'].includes(String(body.isPublic ?? '').trim().toLowerCase())
+  const allowUserPublicUpload = await getSetting('allowUserPublicUpload', '0')
+  const initialIsPublic = requestedPublic && canPublishManualRom({ user, allowUserPublicUpload })
 
   const bytes = Buffer.from(await file.arrayBuffer())
   const archiveSha256 = createHash('sha256').update(bytes).digest('hex')
@@ -652,7 +661,7 @@ romRoutes.post('/upload', requireAuth, async (c) => {
           fileName: file.name,
           filePath: stored.filePath,
           fileSize: bytes.length,
-          isPublic: false,
+          isPublic: initialIsPublic,
           parentRomId,
           setNameNormalized: setName,
           datParentSetName,
@@ -704,6 +713,7 @@ romRoutes.post('/upload', requireAuth, async (c) => {
           buildFingerprint,
           staticStatus: 'complete',
           staticFailureDetailsJson: JSON.stringify({
+            sourceKind: 'manual',
             runtimeArchiveFileName: runtimeArchiveFileName(file.name),
           }),
           archiveLayout: runtimeParentBuild ? 'split' : 'standalone',
@@ -716,7 +726,7 @@ romRoutes.post('/upload', requireAuth, async (c) => {
         fileName: file.name,
         filePath: stored.filePath,
         fileSize: bytes.length,
-        isPublic: false,
+        isPublic: initialIsPublic,
         activeBuildId: build.id,
         status: STATUS.normal,
       }).where(eq(roms.id, rom.id)).run()
@@ -747,8 +757,18 @@ romRoutes.patch('/:id', requireAuth, async (c) => {
   const patch = {}
   if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 128)
   if (typeof body.isPublic === 'boolean') {
-    if (body.isPublic && (await serializeRomById(id))?.compatStatus !== 'ready') {
-      return c.json({ error: '构建尚未通过验证，不能公开' }, 409)
+    if (body.isPublic) {
+      const currentView = await serializeRomById(id)
+      if (currentView?.compatStatus !== 'ready') {
+        if (currentView?.publicationMode === 'manual') {
+          const allowUserPublicUpload = await getSetting('allowUserPublicUpload', '0')
+          if (!canPublishManualRom({ user, allowUserPublicUpload })) {
+            return c.json({ error: '当前仅管理员可公开未验证的手动上传 ROM' }, 403)
+          }
+        } else {
+          return c.json({ error: '构建尚未通过验证，不能公开' }, 409)
+        }
+      }
     }
     patch.isPublic = body.isPublic
   }
@@ -1005,6 +1025,7 @@ romRoutes.get('/:id/thumbnail', async (c) => {
     thumbnailImportBatchId: romAssetRefs.importBatchId,
     asset: assets,
     buildStaticStatus: romBuilds.staticStatus,
+    buildStaticFailureDetailsJson: romBuilds.staticFailureDetailsJson,
     acceptedResult: buildValidationRuns.result,
   })
     .from(roms)
@@ -1035,8 +1056,8 @@ romRoutes.get('/:id/thumbnail', async (c) => {
     : null
   const hasBatchReference = Boolean(
     compatStatus === 'unverified' &&
-    experimentalPublicationEnabled() &&
     resource?.isPublic &&
+    Number.isInteger(resource?.buildId) &&
     (await db.select({ buildId: batchBuildRefs.romBuildId })
       .from(batchBuildRefs)
       .where(eq(batchBuildRefs.romBuildId, resource.buildId))
@@ -1049,6 +1070,7 @@ romRoutes.get('/:id/thumbnail', async (c) => {
       rom: { isPublic: resource?.isPublic },
       build: { staticStatus: resource?.buildStaticStatus, compatStatus },
       hasBatchReference,
+      isManualBuild: isManualBuildDetails(resource?.buildStaticFailureDetailsJson),
     }),
   )
   if (!publiclyReadable) {

@@ -18,7 +18,7 @@ import { requireAuth, currentUser } from '../middleware/auth.js'
 import { getSetting } from './settings.js'
 import { isHostOnline } from '../room-hub.js'
 import { computeCompatibilityStatus } from '../services/build-contract.js'
-import { experimentalPublicationEnabled, publicationMode } from '../services/publication-policy.js'
+import { isManualBuildDetails, publicationMode } from '../services/publication-policy.js'
 
 const liveRoom = (extra) =>
   extra ? and(eq(rooms.status, STATUS.normal), isNull(rooms.closedAt), extra)
@@ -91,7 +91,6 @@ function readyActiveBuild(tx, rom) {
   })
   const hasBatchReference = Boolean(
     compatStatus === 'unverified' &&
-    experimentalPublicationEnabled() &&
     tx.select({ buildId: batchBuildRefs.romBuildId })
       .from(batchBuildRefs)
       .where(eq(batchBuildRefs.romBuildId, build.id))
@@ -101,6 +100,7 @@ function readyActiveBuild(tx, rom) {
     rom,
     build: { staticStatus: build.staticStatus, compatStatus },
     hasBatchReference,
+    isManualBuild: isManualBuildDetails(build.staticFailureDetailsJson),
   })
   if (!mode) return null
   const core = tx.select().from(coreArtifacts)

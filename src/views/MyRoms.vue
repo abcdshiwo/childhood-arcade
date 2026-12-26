@@ -73,7 +73,7 @@
           <div class="muted">{{ fmtTime(rom.createdAt) }}</div>
           <div>
             <label class="switch" :title="publicToggleTitle(rom)">
-              <input type="checkbox" :checked="rom.isPublic" :disabled="rom.compatStatus !== 'ready' && !rom.isPublic" @change="togglePublic(rom, $event.target.checked)" />
+              <input type="checkbox" :checked="rom.isPublic" :disabled="!canPublishRom(rom) && !rom.isPublic" @change="togglePublic(rom, $event.target.checked)" />
               <span class="track"><span class="thumb"></span></span>
               <span class="switch-label">{{ rom.isPublic ? '公开' : '私密' }}</span>
             </label>
@@ -137,10 +137,14 @@
 import { ref, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client.js'
+import { useAuth } from '../composables/useAuth.js'
+import { useSettings } from '../composables/useSettings.js'
 import { getPlatform } from '../constants/platforms.js'
 import UploadDialog from '../components/UploadDialog.vue'
 
 const router = useRouter()
+const { isAdmin } = useAuth()
+const { settings } = useSettings()
 const roms = ref([])
 const trashRoms = ref([])
 const loading = ref(true)
@@ -175,9 +179,21 @@ function onUploaded(r) {
   showUpload.value = false
 }
 
+function canPublishRom(rom) {
+  if (rom.compatStatus === 'ready') return true
+  if (rom.publicationMode === 'manual') {
+    return Boolean(isAdmin.value || settings.value.allowUserPublicUpload)
+  }
+  return false
+}
+
 async function togglePublic(rom, val) {
-  if (val && rom.compatStatus !== 'ready') {
-    alert('构建尚未通过验证，暂时不能公开')
+  if (val && !canPublishRom(rom)) {
+    alert(
+      rom.publicationMode === 'manual'
+        ? '当前仅管理员可公开手动上传的 ROM'
+        : '构建尚未通过验证，暂时不能公开',
+    )
     return
   }
   try {
@@ -187,11 +203,17 @@ async function togglePublic(rom, val) {
 }
 
 function buildStatusLabel(rom) {
-  return rom.compatStatus === 'ready' ? '已验证' : rom.compatStatus === 'unverified' ? '待验证' : (rom.compatStatus || '无构建')
+  if (rom.compatStatus === 'ready') return '已验证'
+  if (rom.publicationMode === 'manual') return '手动上传'
+  return rom.compatStatus === 'unverified' ? '待验证' : (rom.compatStatus || '无构建')
 }
 function publicToggleTitle(rom) {
   if (rom.isPublic) return '设为私密'
-  if (rom.compatStatus !== 'ready') return '构建通过验证后才能公开'
+  if (!canPublishRom(rom)) {
+    return rom.publicationMode === 'manual'
+      ? '当前仅管理员可公开手动上传的 ROM'
+      : '构建通过验证后才能公开'
+  }
   return rom.isPublic ? '公开' : '私密'
 }
 

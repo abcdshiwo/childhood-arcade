@@ -61,14 +61,18 @@
           </div>
         </div>
 
-        <label class="pub-row">
+        <label class="pub-row" :class="{ disabled: !canPublishDirectly }">
           <div class="sw">
-            <input type="checkbox" v-model="isPublic" />
+            <input type="checkbox" v-model="isPublic" :disabled="!canPublishDirectly" />
             <span class="track"><span class="thumb"></span></span>
           </div>
           <div class="pub-text">
             <div class="pr-t">公开给所有玩家</div>
-            <div class="pr-s">其他用户也可以在游戏库里看到并试玩</div>
+            <div class="pr-s">
+              {{ canPublishDirectly
+                ? '其他用户也可以在游戏库里看到并试玩'
+                : '当前仅管理员可设为公开（个人游玩与联机建房不受限制）' }}
+            </div>
           </div>
         </label>
 
@@ -126,8 +130,12 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { platforms } from '../constants/platforms.js'
 import { api } from '../api/client.js'
+import { useAuth } from '../composables/useAuth.js'
+import { useSettings } from '../composables/useSettings.js'
 
 const emit = defineEmits(['close', 'uploaded'])
+const { isAdmin } = useAuth()
+const { settings } = useSettings()
 
 const file = ref(null)
 const title = ref('')
@@ -137,7 +145,13 @@ const uploading = ref(false)
 const percent = ref(0)
 const error = ref('')
 const dragging = ref(false)
-const maxMb = 100
+const maxBytes = computed(() => Number(settings.value.maxUploadBytes) || 100 * 1024 * 1024)
+const maxMb = computed(() => Math.max(1, Math.round(maxBytes.value / 1024 / 1024)))
+const canPublishDirectly = computed(() => Boolean(isAdmin.value || settings.value.allowUserPublicUpload))
+
+watch(canPublishDirectly, (allowed) => {
+  if (!allowed) isPublic.value = false
+})
 
 const asVariant = ref(false)
 const parentRomId = ref(null)
@@ -184,8 +198,8 @@ function onDrop(e) {
   if (f) assignFile(f)
 }
 function assignFile(f) {
-  if (f.size > maxMb * 1024 * 1024) {
-    error.value = `文件超过 ${maxMb}MB`
+  if (f.size > maxBytes.value) {
+    error.value = `文件超过 ${maxMb.value}MB`
     return
   }
   error.value = ''
@@ -365,6 +379,8 @@ async function submit() {
   transition: background var(--t-fast);
 }
 .pub-row:hover { background: var(--bg-3); }
+.pub-row.disabled { opacity: 0.68; cursor: not-allowed; }
+.pub-row.disabled .sw input { cursor: not-allowed; }
 .sw { position: relative; flex-shrink: 0; }
 .sw input { opacity: 0; position: absolute; width: 100%; height: 100%; top: 0; left: 0; margin: 0; cursor: pointer; }
 .track {

@@ -357,7 +357,7 @@ test('Player and EmulatorPortal wire generation and Blob identity guards into ru
 
 test('MyRoms can unpublish a public build even after compatibility regresses', async () => {
   const source = await readFile(new URL('../src/views/MyRoms.vue', import.meta.url), 'utf8')
-  assert.match(source, /:disabled="rom\.compatStatus !== 'ready' && !rom\.isPublic"/)
+  assert.match(source, /:disabled="!canPublishRom\(rom\) && !rom\.isPublic"/)
   assert.match(source, /if \(rom\.isPublic\) return '设为私密'/)
 })
 

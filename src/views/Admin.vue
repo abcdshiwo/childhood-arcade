@@ -84,6 +84,17 @@
         </div>
       </label>
 
+      <label class="toggle-row">
+        <div class="toggle-sw">
+          <input type="checkbox" v-model="form.allowUserPublicUpload" />
+          <span class="sw-track"><span class="sw-thumb"></span></span>
+        </div>
+        <div class="toggle-text">
+          <div class="tr-t">允许普通用户公开手动上传的 ROM</div>
+          <div class="tr-s">开启后普通用户可将自己上传的 ROM 设为公开；关闭时仅管理员可公开</div>
+        </div>
+      </label>
+
       <div class="row-end">
         <button class="btn btn-primary" :disabled="savingSite" @click="saveSite">
           {{ savingSite ? '保存中…' : '保存' }}
@@ -150,7 +161,7 @@
             <button
               class="pill-tag pill-toggle"
               :class="r.isPublic ? 'pill-pub' : 'pill-priv'"
-              :disabled="togglingId === r.id || (r.compatStatus !== 'ready' && !r.isPublic)"
+              :disabled="togglingId === r.id || (!canAdminPublishRom(r) && !r.isPublic)"
               @click="togglePublic(r)"
               :title="r.isPublic ? '点击设为私密' : '点击设为公开'"
             >
@@ -183,7 +194,13 @@ const { user: me } = useAuth()
 const { updateLocal } = useSettings()
 
 const tab = ref('site')
-const form = reactive({ siteTitle: '', siteSubtitle: '', netplayEnabled: true, guestPlayEnabled: false })
+const form = reactive({
+  siteTitle: '',
+  siteSubtitle: '',
+  netplayEnabled: true,
+  guestPlayEnabled: false,
+  allowUserPublicUpload: false,
+})
 const savingSite = ref(false)
 const siteSaved = ref(false)
 
@@ -191,7 +208,7 @@ const users = ref([])
 const roms = ref([])
 const showUpload = ref(false)
 
-const publicRomCount = computed(() => roms.value.filter((r) => r.isPublic && r.compatStatus === 'ready').length)
+const publicRomCount = computed(() => roms.value.filter((r) => r.isPublic && Boolean(r.publicationMode)).length)
 const adminCount = computed(() => users.value.filter((u) => u.role === 'admin').length)
 
 onMounted(async () => {
@@ -202,6 +219,7 @@ onMounted(async () => {
     form.siteSubtitle = s.siteSubtitle || ''
     form.netplayEnabled = s.netplayEnabled === '1'
     form.guestPlayEnabled = s.guestPlayEnabled === '1'
+    form.allowUserPublicUpload = s.allowUserPublicUpload === '1'
   } catch {}
 })
 
@@ -214,12 +232,14 @@ async function saveSite() {
       siteSubtitle: form.siteSubtitle,
       netplayEnabled: form.netplayEnabled,
       guestPlayEnabled: form.guestPlayEnabled,
+      allowUserPublicUpload: form.allowUserPublicUpload,
     })
     updateLocal({
       siteTitle: next.siteTitle,
       siteSubtitle: next.siteSubtitle,
       netplayEnabled: next.netplayEnabled === '1',
       guestPlayEnabled: next.guestPlayEnabled === '1',
+      allowUserPublicUpload: next.allowUserPublicUpload === '1',
     })
     siteSaved.value = true
     setTimeout(() => { siteSaved.value = false }, 1600)
@@ -260,9 +280,13 @@ async function deleteRom(r) {
   roms.value = roms.value.filter((x) => x.id !== r.id)
 }
 
+function canAdminPublishRom(rom) {
+  return rom.compatStatus === 'ready' || rom.publicationMode === 'manual'
+}
+
 const togglingId = ref(null)
 async function togglePublic(r) {
-  if (!r.isPublic && r.compatStatus !== 'ready') {
+  if (!r.isPublic && !canAdminPublishRom(r)) {
     alert('构建尚未通过验证，暂时不能公开')
     return
   }
@@ -279,7 +303,9 @@ async function togglePublic(r) {
 }
 
 function buildStatusLabel(rom) {
-  return rom.compatStatus === 'ready' ? '已验证' : rom.compatStatus === 'unverified' ? '待验证' : (rom.compatStatus || '无构建')
+  if (rom.compatStatus === 'ready') return '已验证'
+  if (rom.publicationMode === 'manual') return '手动上传'
+  return rom.compatStatus === 'unverified' ? '待验证' : (rom.compatStatus || '无构建')
 }
 
 function play(r) { router.push(`/play/${r.id}`) }
