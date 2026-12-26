@@ -229,11 +229,11 @@ Expected: all commands exit 0. Existing unrelated smoke working-tree changes rem
 
 - [ ] **Step 3: Package and deploy atomically**
 
-Create a high-compression archive containing tracked release files only, upload to `160.236.110.53:59222`, extract into a new `/srv/childhood-arcade/releases/<sha>` directory, reuse `/srv/childhood-arcade/shared`, install production dependencies if required, switch `/srv/childhood-arcade/current` atomically, and restart the existing systemd unit. Do not edit the Nginx site on `43.159.2.240` unless the existing proxy health check fails.
+Create a high-compression archive containing tracked release files only, upload to `198.51.100.20:2222`, extract into a new `/srv/childhood-arcade/releases/<sha>` directory, reuse `/srv/childhood-arcade/shared`, install production dependencies if required, switch `/srv/childhood-arcade/current` atomically, and restart the existing systemd unit. Do not edit the Nginx site on `203.0.113.10` unless the existing proxy health check fails.
 
 - [ ] **Step 4: Verify production**
 
-Check the systemd unit and `/api/health`; use a browser at `https://arcade.abcds.de/` to verify Chinese and English searches, one long-title card, mobile layout, Player title and room title. Confirm browser console has no errors and the public API still returns 656 entries.
+Check the systemd unit and `/api/health`; use a browser at `https://arcade.example.com/` to verify Chinese and English searches, one long-title card, mobile layout, Player title and room title. Confirm browser console has no errors and the public API still returns 656 entries.
 
 - [ ] **Step 5: Commit any verification-only fixes and record release SHA**
 

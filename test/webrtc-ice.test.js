@@ -145,8 +145,8 @@ test('applies room TURN servers to the first peer connection', async () => {
   const rtc = useWebRTC({ signal: signalStub() })
   const turnServer = {
     urls: [
-      'turn:arcade.abcds.de:3478?transport=udp',
-      'turn:arcade.abcds.de:3478?transport=tcp',
+      'turn:arcade.example.com:3478?transport=udp',
+      'turn:arcade.example.com:3478?transport=tcp',
     ],
     username: 'expires:peer-1',
     credential: 'temporary-credential',

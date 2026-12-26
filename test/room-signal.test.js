@@ -32,7 +32,7 @@ beforeEach(() => {
   originalWebSocket = globalThis.WebSocket
   originalLocation = globalThis.location
   globalThis.WebSocket = FakeWebSocket
-  globalThis.location = { protocol: 'https:', host: 'arcade.abcds.de' }
+  globalThis.location = { protocol: 'https:', host: 'arcade.example.com' }
 })
 
 afterEach(() => {

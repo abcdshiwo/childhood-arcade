@@ -280,7 +280,7 @@ describe('Player arcade CRT behavior', () => {
     mountPlayer()
     await settlePlayer()
     const iceServers = [{
-      urls: ['turn:arcade.abcds.de:3478?transport=udp'],
+      urls: ['turn:arcade.example.com:3478?transport=udp'],
       username: 'expires:guest-1',
       credential: 'temporary-credential',
     }]

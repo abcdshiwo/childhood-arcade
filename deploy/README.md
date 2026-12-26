@@ -1,12 +1,12 @@
 # Childhood Arcade production assets
 
-These files describe the reviewed production topology for `arcade.abcds.de`:
+These files describe the reviewed production topology for `arcade.example.com`:
 
 ```text
-browser -> Nginx/TLS (43.159.2.240)
+browser -> Nginx/TLS (203.0.113.10)
         -> 127.0.0.1:19097 on the proxy host
         -> restricted SSH -L tunnel
-        -> 127.0.0.1:19097 on 160.236.110.53
+        -> 127.0.0.1:19097 on 198.51.100.20
         -> Childhood Arcade systemd service
 ```
 
@@ -143,14 +143,14 @@ host for this deployment.
 
 ### Stage 1: ACME bootstrap
 
-1. Confirm `arcade.abcds.de` resolves to `43.159.2.240` from a public resolver.
+1. Confirm `arcade.example.com` resolves to `203.0.113.10` from a public resolver.
 2. Save `nginx -T` and the current status/certificate of existing sites.
 3. Install `deploy/nginx/arcade-bootstrap.conf` as the new file.
 4. Run `nginx -t`; reload Nginx only if it succeeds.
 5. Request the certificate with the existing webroot:
 
    ```bash
-   certbot certonly --webroot -w /var/www/acme -d arcade.abcds.de
+   certbot certonly --webroot -w /var/www/acme -d arcade.example.com
    ```
 
 The bootstrap host serves only `/.well-known/acme-challenge/`; every other
@@ -159,7 +159,7 @@ request returns 503, so an unauthenticated HTTP application is never exposed.
 ### Stage 2: HTTPS proxy
 
 1. Confirm the certificate and key exist below
-   `/etc/letsencrypt/live/arcade.abcds.de/`.
+   `/etc/letsencrypt/live/arcade.example.com/`.
 2. Replace only the new bootstrap file with `deploy/nginx/arcade.conf`.
 3. Run `nginx -t`; if it fails, restore the bootstrap file and do not reload.
 4. Reload Nginx, verify HTTPS and WebSocket upgrade, then recheck every existing

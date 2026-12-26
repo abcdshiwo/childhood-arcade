@@ -30,8 +30,8 @@ ExecStart=/usr/bin/ssh \
   -o UserKnownHostsFile=/var/lib/childhood-arcade-tunnel/.ssh/known_hosts \
   -i /var/lib/childhood-arcade-tunnel/.ssh/id_ed25519 \
   -L 127.0.0.1:19097:127.0.0.1:19097 \
-  -p 59222 \
-  childhood-arcade-tunnel@160.236.110.53
+  -p 2222 \
+  childhood-arcade-tunnel@198.51.100.20
 Restart=always
 RestartSec=10s
 TimeoutStopSec=15s

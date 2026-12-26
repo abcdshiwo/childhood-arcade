@@ -26,7 +26,7 @@ Test that a complete environment produces one ICE server whose username is `<exp
 ```js
 const expected = createHmac('sha1', secret).update(username).digest('base64')
 assert.deepEqual(issueTurnIceServers(config, { subject: 'room-user', nowMs }), [{
-  urls: ['turn:arcade.abcds.de:3478?transport=udp'],
+  urls: ['turn:arcade.example.com:3478?transport=udp'],
   username,
   credential: expected,
 }])
@@ -177,13 +177,13 @@ Run: `git diff --check`
 
 Expected: zero failures, successful Vite build, no whitespace errors.
 
-- [ ] **Step 2: Install and configure coturn on `43.159.2.240`**
+- [ ] **Step 2: Install and configure coturn on `203.0.113.10`**
 
-Use a new random shared secret, public realm `arcade.abcds.de`, UDP/TCP listener `3478`, a narrow documented relay range, quotas, fingerprinting, and systemd enablement. Preserve every existing Nginx site and listener.
+Use a new random shared secret, public realm `arcade.example.com`, UDP/TCP listener `3478`, a narrow documented relay range, quotas, fingerprinting, and systemd enablement. Preserve every existing Nginx site and listener.
 
 - [ ] **Step 3: Verify TURN from the separate application server**
 
-Generate a time-limited credential and run coturn's client from `160.236.110.53` against `43.159.2.240` over UDP and TCP. Confirm an allocated relay address and bidirectional packets rather than relying only on an open port check.
+Generate a time-limited credential and run coturn's client from `198.51.100.20` against `203.0.113.10` over UDP and TCP. Confirm an allocated relay address and bidirectional packets rather than relying only on an open port check.
 
 - [ ] **Step 4: Deploy an immutable application release**
 

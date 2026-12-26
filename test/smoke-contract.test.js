@@ -403,26 +403,26 @@ test('legacy publish gate cannot hide a failed current result behind acceptedRes
 test('capture request requires explicit remote identity and emits legacy SCP mode', () => {
   assert.throws(() => validateCaptureRequest({}), /host|remote|database/i)
   const request = validateCaptureRequest({
-    host: '160.236.110.53',
-    port: 59222,
+    host: '198.51.100.20',
+    port: 2222,
     user: 'root',
-    jumpHost: '43.159.2.240',
-    jumpPort: 59222,
+    jumpHost: '203.0.113.10',
+    jumpPort: 2222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
     outputRoot: join(tmpdir(), 'arcade-production-capture'),
   })
   const command = buildCaptureCommand(request)
-  assert.deepEqual(command.slice(0, 6), ['scp.exe', '-O', '-J', 'root@43.159.2.240:59222', '-P', '59222'])
-  assert.ok(command.includes('root@160.236.110.53:/srv/childhood-arcade/shared/data/app.db'))
+  assert.deepEqual(command.slice(0, 6), ['scp.exe', '-O', '-J', 'root@203.0.113.10:2222', '-P', '2222'])
+  assert.ok(command.includes('root@198.51.100.20:/srv/childhood-arcade/shared/data/app.db'))
   assert.equal(command.includes('-r'), false)
   const plan = buildCapturePlan(request)
   assert.equal(plan.commands[0].kind, 'online-backup')
   assert.equal(plan.commands[1].kind, 'database')
   assert.equal(plan.commands.some((entry) => entry.argv.includes('-r')), false)
   const backupCommand = buildRemoteBackupCommand(request)
-  assert.equal(backupCommand.includes('root@160.236.110.53:/srv/childhood-arcade/shared/data/app.db'), false)
-  assert.equal(backupCommand.includes('root@160.236.110.53'), true)
+  assert.equal(backupCommand.includes('root@198.51.100.20:/srv/childhood-arcade/shared/data/app.db'), false)
+  assert.equal(backupCommand.includes('root@198.51.100.20'), true)
   assert.throws(() => validateCaptureRequest({ ...request, remoteFiles: [{ remotePath: '/etc/passwd', relativePath: 'roms/passwd' }] }), /remoteDataRoot|contained|outside/i)
 })
 
@@ -438,11 +438,11 @@ test('capture rejects an outputRoot symlink into the Git worktree', (t) => {
   }
   assert.throws(
     () => validateCaptureRequest({
-      host: '160.236.110.53',
-      port: 59222,
+      host: '198.51.100.20',
+      port: 2222,
       user: 'root',
-      jumpHost: '43.159.2.240',
-      jumpPort: 59222,
+      jumpHost: '203.0.113.10',
+      jumpPort: 2222,
       remoteDb: '/srv/childhood-arcade/shared/data/app.db',
       remoteDataRoot: '/srv/childhood-arcade/shared/data',
       outputRoot: link,
@@ -453,11 +453,11 @@ test('capture rejects an outputRoot symlink into the Git worktree', (t) => {
 
 test('capture rejects remote shell globbing and validates remotePath overrides', () => {
   const request = validateCaptureRequest({
-    host: '160.236.110.53',
-    port: 59222,
+    host: '198.51.100.20',
+    port: 2222,
     user: 'root',
-    jumpHost: '43.159.2.240',
-    jumpPort: 59222,
+    jumpHost: '203.0.113.10',
+    jumpPort: 2222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
     outputRoot: join(tmpdir(), 'arcade-capture-evidence'),
@@ -481,11 +481,11 @@ test('apply verifies remote file size and SHA metadata and cleans its temporary 
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const payload = Buffer.from('trusted-rom-payload')
   const request = validateCaptureRequest({
-    host: '160.236.110.53',
-    port: 59222,
+    host: '198.51.100.20',
+    port: 2222,
     user: 'root',
-    jumpHost: '43.159.2.240',
-    jumpPort: 59222,
+    jumpHost: '203.0.113.10',
+    jumpPort: 2222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
     outputRoot: root,
@@ -514,11 +514,11 @@ test('apply verifies remote file size and SHA metadata and cleans its temporary 
 
 test('apply rejects a remote file without a complete expected fingerprint', () => {
   const request = validateCaptureRequest({
-    host: '160.236.110.53',
-    port: 59222,
+    host: '198.51.100.20',
+    port: 2222,
     user: 'root',
-    jumpHost: '43.159.2.240',
-    jumpPort: 59222,
+    jumpHost: '203.0.113.10',
+    jumpPort: 2222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
     outputRoot: join(tmpdir(), 'arcade-capture-evidence'),

@@ -27,7 +27,7 @@ function welcomeMessage(ws) {
 test('issues a deterministic coturn REST credential for the configured URLs', () => {
   const sharedSecret = 'server-only-shared-secret'
   const config = readTurnConfig({
-    TURN_URLS: 'turn:arcade.abcds.de:3478?transport=udp, turns:arcade.abcds.de:5349?transport=tcp',
+    TURN_URLS: 'turn:arcade.example.com:3478?transport=udp, turns:arcade.example.com:5349?transport=tcp',
     TURN_SHARED_SECRET: sharedSecret,
   })
   const nowMs = 1_700_000_000_000
@@ -35,8 +35,8 @@ test('issues a deterministic coturn REST credential for the configured URLs', ()
 
   assert.deepEqual(config, {
     urls: [
-      'turn:arcade.abcds.de:3478?transport=udp',
-      'turns:arcade.abcds.de:5349?transport=tcp',
+      'turn:arcade.example.com:3478?transport=udp',
+      'turns:arcade.example.com:5349?transport=tcp',
     ],
     sharedSecret,
     ttlSeconds: 3600,
@@ -56,7 +56,7 @@ test('disables TURN when both environment variables are absent', () => {
 
 test('rejects partial configuration and non-TURN URLs', () => {
   assert.throws(
-    () => readTurnConfig({ TURN_URLS: 'turn:arcade.abcds.de:3478' }),
+    () => readTurnConfig({ TURN_URLS: 'turn:arcade.example.com:3478' }),
     /TURN_URLS.*TURN_SHARED_SECRET|together/i,
   )
   assert.throws(
@@ -65,14 +65,14 @@ test('rejects partial configuration and non-TURN URLs', () => {
   )
   assert.throws(
     () => readTurnConfig({
-      TURN_URLS: 'stun:arcade.abcds.de:3478',
+      TURN_URLS: 'stun:arcade.example.com:3478',
       TURN_SHARED_SECRET: 'secret',
     }),
     /turn:|turns:/i,
   )
   assert.throws(
     () => readTurnConfig({
-      TURN_URLS: 'turn:arcade.abcds.de:3478,https://arcade.abcds.de',
+      TURN_URLS: 'turn:arcade.example.com:3478,https://arcade.example.com',
       TURN_SHARED_SECRET: 'secret',
     }),
     /turn:|turns:/i,
@@ -106,7 +106,7 @@ test('rejects malformed TURN URLs instead of treating opaque URI paths as hosts'
 
 test('defaults and bounds the credential TTL', () => {
   const base = {
-    TURN_URLS: 'turn:arcade.abcds.de:3478',
+    TURN_URLS: 'turn:arcade.example.com:3478',
     TURN_SHARED_SECRET: 'secret',
   }
 
@@ -125,7 +125,7 @@ test('adds only public TURN fields to the joining peer welcome', () => {
   const hostSocket = new RecordingWebSocket()
   const guestSocket = new RecordingWebSocket()
   const config = readTurnConfig({
-    TURN_URLS: 'turn:arcade.abcds.de:3478?transport=udp',
+    TURN_URLS: 'turn:arcade.example.com:3478?transport=udp',
     TURN_SHARED_SECRET: sharedSecret,
   })
   const hostIceServers = issueTurnIceServers(config, {

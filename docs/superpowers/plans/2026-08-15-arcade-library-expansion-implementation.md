@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `subagent-driven-development` for isolated file domains, `test-driven-development` for every behavior change, and `verification-before-completion` before every commit and deployment gate.
 
-**Goal:** Deliver the fixed in-game toolbar, CRT arcade gallery, content-addressed thumbnails, immutable multi-core ROM builds, and the complete W165 candidate ledger on `arcade.abcds.de`, with every published game tied to an accepted runtime validation and every source file retained.
+**Goal:** Deliver the fixed in-game toolbar, CRT arcade gallery, content-addressed thumbnails, immutable multi-core ROM builds, and the complete W165 candidate ledger on `arcade.example.com`, with every published game tied to an accepted runtime validation and every source file retained.
 
 **Architecture:** Keep the current Nostalgist host-streaming room model. Split logical games from immutable ROM builds and append-only validation runs. Store ROM/core/BIOS/thumbnail assets by hash in shared data, bind rooms and saves to an exact build, and import the W165 archive through a trusted offline batch pipeline. Static DAT/source completeness creates a private candidate only; an accepted isolated-browser pass creates the public subset.
 
@@ -258,7 +258,7 @@
 
 - [ ] Run full local gate: `npm ci`, `npm test`, component/browser tests, `npm run build`, `npm audit --omit=dev`, syntax checks, staged-asset guard, expand/backfill/contract on a production DB copy, `git diff --check`.
 - [ ] Create an immutable release and a chunked batch with per-file and per-chunk SHA-256 manifests.
-- [ ] Transfer with Windows legacy SCP through the measured jump host: `scp.exe -O -J root@43.159.2.240:59222 -P 59222 ... root@160.236.110.53:...`; use 64/128 MiB resumable chunks and never store a proxy-side ROM copy. Do not use the known-hanging SFTP path.
+- [ ] Transfer with Windows legacy SCP through the measured jump host: `scp.exe -O -J root@203.0.113.10:2222 -P 2222 ... root@198.51.100.20:...`; use 64/128 MiB resumable chunks and never store a proxy-side ROM copy. Do not use the known-hanging SFTP path.
 - [ ] Verify remote hashes and disk headroom; assemble under `/srv/childhood-arcade/shared/data/import-staging/<batch-id>`.
 - [ ] Rehearse expand -> JavaScript backfill -> contract -> batch import -> smoke/public derivation on a copied production DB and representative assets.
 - [ ] Enter short write maintenance. Before any destructive migration, freeze writes and create a consistent better-sqlite3 backup with the new CLI; verify its digest and open it read-only.

@@ -428,9 +428,9 @@ Expected: bundle verification names `a7076da1d48a` as a prerequisite and both ar
 ```powershell
 $key = 'C:\Users\Administrator\.ssh\id_rsa'
 $remoteStage = "/srv/childhood-arcade/imports/release-$releaseId"
-ssh -i $key -p 59222 root@160.236.110.53 "install -d -m 0700 $remoteStage"
-scp -i $key -P 59222 $gitBundle root@160.236.110.53:"$remoteStage/release.bundle"
-scp -i $key -P 59222 $distBundle root@160.236.110.53:"$remoteStage/dist.tgz"
+ssh -i $key -p 2222 root@198.51.100.20 "install -d -m 0700 $remoteStage"
+scp -i $key -P 2222 $gitBundle root@198.51.100.20:"$remoteStage/release.bundle"
+scp -i $key -P 2222 $distBundle root@198.51.100.20:"$remoteStage/dist.tgz"
 ```
 
 Expected: both transfers complete without changing the active release.
@@ -486,7 +486,7 @@ Expected: health returns `{"ok":true}` and no Nginx, tunnel, Minecraft, or MCSMa
 
 Using a disposable normal user that is deleted after testing:
 
-1. Open `https://arcade.abcds.de/play/7`.
+1. Open `https://arcade.example.com/play/7`.
 2. Wait for `PLAYING`, then wait another five seconds.
 3. Assert the toolbar and `按键设置` button remain visible.
 4. Open the settings panel and confirm the labels `投币` and `开始`, plus W/S/A/D, J/K/U/I, `1`, and Enter.
@@ -508,7 +508,7 @@ curl --noproxy '*' -fsS http://127.0.0.1:19097/api/health
 
 Also verify from the public endpoint:
 
-- `https://arcade.abcds.de/api/health` returns `ok: true`.
+- `https://arcade.example.com/api/health` returns `ok: true`.
 - `/api/roms/public` still returns exactly seven public ROMs.
 - SQLite `PRAGMA integrity_check` returns `ok`.
 - The existing Neo Geo BIOS SHA-256 remains `bf05cc848e403f8ae457bfe26faa8135cf4725cfff956fa030f5c0a00a26adcc`.

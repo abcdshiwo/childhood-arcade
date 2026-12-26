@@ -95,8 +95,8 @@ then use an explicit apply mode from an operator-controlled shell:
 
 ```powershell
 node tools/arcade-smoke/capture-production-legacy.mjs `
-  --host 160.236.110.53 --port 59222 --user root `
-  --jump-host 43.159.2.240 --jump-port 59222 --jump-user root `
+  --host 198.51.100.20 --port 2222 --user root `
+  --jump-host 203.0.113.10 --jump-port 2222 --jump-user root `
   --remote-db /srv/childhood-arcade/shared/data/app.db `
   --remote-data-root /srv/childhood-arcade/shared/data `
   --output-root E:\arcade-evidence\production-capture
