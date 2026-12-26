@@ -65,6 +65,12 @@ export function useEmulator({
   let currentMuted = false
   let lastBootOptions = null
 
+  function closeAudioController(ctrl) {
+    try {
+      ctrl?.context?.close?.()
+    } catch {}
+  }
+
   async function cleanupBoot(emu, canvasElement, emulatorCanvas = null, exitEmulator = true) {
     if (instance.value === emu) instance.value = null
     if (currentCanvas === emulatorCanvas || currentCanvas === canvasElement) currentCanvas = null
@@ -174,6 +180,8 @@ export function useEmulator({
         || !wrapperRef.value
         || instance.value !== emu
       ) {
+        closeAudioController(audioCapture.controller)
+        if (audioController === audioCapture.controller) audioController = null
         await cleanupBoot(
           emu,
           canvasElement,
@@ -196,6 +204,8 @@ export function useEmulator({
         || !wrapperRef.value
         || instance.value !== emu
       ) {
+        closeAudioController(audioCapture.controller)
+        if (audioController === audioCapture.controller) audioController = null
         try { await acquiredWakeLock?.release?.() } catch {}
         await cleanupBoot(
           emu,
@@ -209,6 +219,8 @@ export function useEmulator({
 
       return emu
     } catch (err) {
+      closeAudioController(audioController)
+      audioController = null
       const staleBoot = bootEpoch !== lifecycleEpoch || !wrapperRef.value
         || (emu !== null && instance.value !== emu)
       await cleanupBoot(
@@ -354,11 +366,13 @@ export function useEmulator({
   async function destroy() {
     lifecycleEpoch += 1
     const inst = instance.value
+    const ctrl = audioController
     instance.value = null
     currentCanvas = null
     audioController = null
     isPaused.value = false
     isFastForward.value = false
+    closeAudioController(ctrl)
     try { await wakeLock?.release() } catch {}
     wakeLock = null
     if (!inst) return

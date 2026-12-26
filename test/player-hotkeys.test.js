@@ -53,6 +53,11 @@ test('resolvePlayerHotkey maps desktop function keys and Tab fast-forward hold w
     resolvePlayerHotkey({ type: 'keyup', key: 'Tab', code: 'Tab' }, baseCtx),
     { action: 'fast-forward-off', preventDefault: true },
   )
+  // Releasing Tab while Alt/Ctrl is held (e.g. Alt+Tab) must still turn fast-forward off
+  assert.deepEqual(
+    resolvePlayerHotkey({ type: 'keyup', key: 'Tab', code: 'Tab', altKey: true }, baseCtx),
+    { action: 'fast-forward-off', preventDefault: true },
+  )
 })
 
 test('resolvePlayerHotkey ignores editable targets, modifiers, InputSettings modal, room Tab, and P1 custom collisions', () => {

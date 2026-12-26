@@ -9,6 +9,7 @@ const IDB_STORE = 'records'
 const ACTIVE_SLOT_KEY = 'player:activeManualSlot'
 const AUTO_SAVE_KEY = 'player:autoSaveOnExit'
 const MAX_IMPORT_BYTES = 32 * 1024 * 1024
+const LEGACY_MIGRATED_BASELINE_MS = 1_000
 
 export function slotLabel(slot) {
   return slot === 0 ? '自动存档' : `槽位 ${slot}`
@@ -18,7 +19,6 @@ function toTimestampMs(value) {
   if (value == null) return 0
   if (value instanceof Date) return value.getTime()
   if (typeof value === 'number') {
-    // SQLite unixepoch seconds vs JS milliseconds
     return value < 1e11 ? value * 1000 : value
   }
   const parsed = Date.parse(String(value))
@@ -97,10 +97,12 @@ function createLocalRecordStore(idbFactory) {
           const tx = db.transaction(IDB_STORE, 'readwrite')
           tx.objectStore(IDB_STORE).put(record)
           tx.oncomplete = () => resolve()
-          tx.onerror = () => {
+          const fallback = () => {
             memoryFallback.set(record.key, record)
             resolve()
           }
+          tx.onerror = fallback
+          tx.onabort = fallback
         } catch {
           memoryFallback.set(record.key, record)
           resolve()
@@ -117,6 +119,7 @@ function createLocalRecordStore(idbFactory) {
           tx.objectStore(IDB_STORE).delete(key)
           tx.oncomplete = () => resolve()
           tx.onerror = () => resolve()
+          tx.onabort = () => resolve()
         } catch {
           resolve()
         }
@@ -170,6 +173,12 @@ function emptySlotViews() {
   }))
 }
 
+function shouldPreferLocalOverCloud(local, cloud) {
+  if (!local?.bytes?.byteLength) return false
+  if (!cloud) return true
+  return Boolean(local.pendingSync && toTimestampMs(local.updatedAt) > toTimestampMs(cloud.updatedAt))
+}
+
 export function createSaveSlotsManager({
   getIdentity,
   isAuthenticated,
@@ -182,8 +191,11 @@ export function createSaveSlotsManager({
   const sramInfo = ref({ exists: false, size: null, updatedAt: null, source: null })
   const loading = ref(false)
   let primedPrefix = null
-  let lastSramPrefix = null
-  let lastSramBytes = null
+  let lastLocalSramPrefix = null
+  let lastLocalSramBytes = null
+  let lastCloudSramPrefix = null
+  let lastCloudSramBytes = null
+  let stateEpoch = 0
   const activeObjectUrls = new Set()
 
   function readStoredSlot() {
@@ -250,20 +262,31 @@ export function createSaveSlotsManager({
       const raw = legacyKey ? storage?.getItem?.(legacyKey) : null
       const bytes = decodeBase64ToBytes(raw)
       if (bytes?.byteLength) {
-        return {
+        // Persist migrated legacy slot 0 once with a fixed baseline timestamp so
+        // subsequent refreshSlots() calls never re-date it ahead of newer manual saves.
+        const migrated = {
           key: `${prefix}:0`,
           slot: 0,
           bytes,
           thumbBytes: null,
           size: bytes.byteLength,
-          updatedAt: Date.now(),
+          updatedAt: LEGACY_MIGRATED_BASELINE_MS,
+          pendingSync: false,
         }
+        await localStore.put(migrated)
+        return migrated
       }
     }
     return null
   }
 
-  async function writeLocalSlotRecord(identity, slot, bytes, thumbBytes = null) {
+  async function writeLocalSlotRecord(
+    identity,
+    slot,
+    bytes,
+    thumbBytes = null,
+    { pendingSync = true, updatedAt = Date.now() } = {},
+  ) {
     const prefix = buildKeyPrefix(identity)
     if (!prefix || !bytes?.byteLength) return null
     const record = {
@@ -272,7 +295,8 @@ export function createSaveSlotsManager({
       bytes: new Uint8Array(bytes),
       thumbBytes: thumbBytes?.byteLength ? new Uint8Array(thumbBytes) : null,
       size: bytes.byteLength,
-      updatedAt: Date.now(),
+      updatedAt,
+      pendingSync: Boolean(pendingSync),
     }
     await localStore.put(record)
     return record
@@ -281,6 +305,7 @@ export function createSaveSlotsManager({
   async function refreshSlots() {
     const identity = getIdentity?.()
     const prefix = buildKeyPrefix(identity)
+    const callEpoch = ++stateEpoch
     if (!prefix || !identity?.romId) {
       revokeObjectUrls()
       slots.value = emptySlotViews()
@@ -306,30 +331,24 @@ export function createSaveSlotsManager({
         }
       }
 
-      const localRecords = await Promise.all(
-        STATE_SLOTS.map((slot) => readLocalSlotRecord(identity, slot)),
-      )
-      const localSram = await readLocalSlotRecord(identity, SRAM_SLOT)
+      const [localRecords, localSram] = await Promise.all([
+        Promise.all(STATE_SLOTS.map((slot) => readLocalSlotRecord(identity, slot))),
+        readLocalSlotRecord(identity, SRAM_SLOT),
+      ])
+
+      // Discard stale response if build switched or another refresh superseded this call
+      if (callEpoch !== stateEpoch || buildKeyPrefix(getIdentity?.()) !== prefix) {
+        return slots.value
+      }
 
       revokeObjectUrls()
 
       slots.value = STATE_SLOTS.map((slot, idx) => {
         const cloud = cloudBySlot.get(slot)
         const local = localRecords[idx]
-        if (cloud) {
-          return {
-            slot,
-            label: slotLabel(slot),
-            isAuto: slot === 0,
-            exists: true,
-            size: cloud.size,
-            updatedAt: toTimestampMs(cloud.updatedAt),
-            source: 'cloud',
-            hasThumbnail: Boolean(cloud.hasThumbnail),
-            thumbnailUrl: cloud.thumbnailUrl || null,
-          }
-        }
-        if (local) {
+        const preferLocal = shouldPreferLocalOverCloud(local, cloud)
+
+        if (preferLocal) {
           const thumbUrl = makeLocalThumbUrl(local.thumbBytes)
           return {
             slot,
@@ -341,6 +360,19 @@ export function createSaveSlotsManager({
             source: 'local',
             hasThumbnail: Boolean(thumbUrl),
             thumbnailUrl: thumbUrl,
+          }
+        }
+        if (cloud) {
+          return {
+            slot,
+            label: slotLabel(slot),
+            isAuto: slot === 0,
+            exists: true,
+            size: cloud.size,
+            updatedAt: toTimestampMs(cloud.updatedAt),
+            source: 'cloud',
+            hasThumbnail: Boolean(cloud.hasThumbnail),
+            thumbnailUrl: cloud.thumbnailUrl || null,
           }
         }
         return {
@@ -356,19 +388,19 @@ export function createSaveSlotsManager({
         }
       })
 
-      if (cloudSram) {
-        sramInfo.value = {
-          exists: true,
-          size: cloudSram.size,
-          updatedAt: toTimestampMs(cloudSram.updatedAt),
-          source: 'cloud',
-        }
-      } else if (localSram) {
+      if (shouldPreferLocalOverCloud(localSram, cloudSram)) {
         sramInfo.value = {
           exists: true,
           size: localSram.size,
           updatedAt: toTimestampMs(localSram.updatedAt),
           source: 'local',
+        }
+      } else if (cloudSram) {
+        sramInfo.value = {
+          exists: true,
+          size: cloudSram.size,
+          updatedAt: toTimestampMs(cloudSram.updatedAt),
+          source: 'cloud',
         }
       } else {
         sramInfo.value = { exists: false, size: null, updatedAt: null, source: null }
@@ -377,7 +409,7 @@ export function createSaveSlotsManager({
       primedPrefix = prefix
       return slots.value
     } finally {
-      loading.value = false
+      if (callEpoch === stateEpoch) loading.value = false
     }
   }
 
@@ -392,12 +424,16 @@ export function createSaveSlotsManager({
 
     if (slot >= 1 && slot <= 5) setActiveManualSlot(slot)
 
+    const nowMs = Date.now()
     let source = 'local'
-    await writeLocalSlotRecord(identity, slot, stateBytes, thumbBytes)
+    await writeLocalSlotRecord(identity, slot, stateBytes, thumbBytes, {
+      pendingSync: true,
+      updatedAt: nowMs,
+    })
 
     if (isAuthenticated?.() && typeof apiClient?.saveUpload === 'function') {
       try {
-        await apiClient.saveUpload(
+        const uploaded = await apiClient.saveUpload(
           identity.romId,
           identity.buildId,
           new Blob([stateBytes], { type: 'application/octet-stream' }),
@@ -411,6 +447,10 @@ export function createSaveSlotsManager({
             new Blob([thumbBytes], { type: 'image/png' }),
           ).catch(() => {})
         }
+        await writeLocalSlotRecord(identity, slot, stateBytes, thumbBytes, {
+          pendingSync: false,
+          updatedAt: toTimestampMs(uploaded?.updatedAt) || nowMs,
+        })
         source = 'cloud'
       } catch {
         source = 'local'
@@ -424,7 +464,22 @@ export function createSaveSlotsManager({
   async function loadFromSlot(slot) {
     if (!STATE_SLOTS.includes(slot)) throw new Error('无效的存档槽位')
     const identity = getIdentity?.()
-    if (!identity?.romId || !buildKeyPrefix(identity)) return null
+    const prefix = buildKeyPrefix(identity)
+    if (!identity?.romId || !prefix) return null
+
+    const local = await readLocalSlotRecord(identity, slot)
+    if (local?.pendingSync && local?.bytes?.byteLength) {
+      // Check if local pendingSync is newer than any known cloud version
+      const cloudSlotMeta = slots.value.find((s) => s.slot === slot && s.source === 'cloud')
+      if (!cloudSlotMeta || toTimestampMs(local.updatedAt) >= (cloudSlotMeta.updatedAt || 0)) {
+        if (slot >= 1 && slot <= 5) setActiveManualSlot(slot)
+        return {
+          blob: new Blob([local.bytes], { type: 'application/octet-stream' }),
+          slot,
+          source: 'local',
+        }
+      }
+    }
 
     if (isAuthenticated?.() && typeof apiClient?.saveLoad === 'function') {
       try {
@@ -438,7 +493,6 @@ export function createSaveSlotsManager({
       }
     }
 
-    const local = await readLocalSlotRecord(identity, slot)
     if (local?.bytes?.byteLength) {
       if (slot >= 1 && slot <= 5) setActiveManualSlot(slot)
       return {
@@ -499,24 +553,39 @@ export function createSaveSlotsManager({
   async function loadSram() {
     const identity = getIdentity?.()
     const prefix = buildKeyPrefix(identity)
+    const callEpoch = stateEpoch
     if (!prefix || !identity?.romId) return null
+
+    const local = await readLocalSlotRecord(identity, SRAM_SLOT)
+    if (local?.pendingSync && local?.bytes?.byteLength) {
+      if (callEpoch === stateEpoch && buildKeyPrefix(getIdentity?.()) === prefix) {
+        lastLocalSramPrefix = prefix
+        lastLocalSramBytes = new Uint8Array(local.bytes)
+      }
+      return new Blob([local.bytes], { type: 'application/octet-stream' })
+    }
 
     if (isAuthenticated?.() && typeof apiClient?.saveLoad === 'function') {
       try {
         const cloudBlob = await apiClient.saveLoad(identity.romId, identity.buildId, SRAM_SLOT)
         if (cloudBlob && cloudBlob.size > 0) {
           const bytes = new Uint8Array(await cloudBlob.arrayBuffer())
-          lastSramPrefix = prefix
-          lastSramBytes = bytes
+          if (callEpoch === stateEpoch && buildKeyPrefix(getIdentity?.()) === prefix) {
+            lastLocalSramPrefix = prefix
+            lastLocalSramBytes = bytes
+            lastCloudSramPrefix = prefix
+            lastCloudSramBytes = bytes
+          }
           return new Blob([bytes], { type: 'application/octet-stream' })
         }
       } catch {}
     }
 
-    const local = await readLocalSlotRecord(identity, SRAM_SLOT)
     if (local?.bytes?.byteLength) {
-      lastSramPrefix = prefix
-      lastSramBytes = new Uint8Array(local.bytes)
+      if (callEpoch === stateEpoch && buildKeyPrefix(getIdentity?.()) === prefix) {
+        lastLocalSramPrefix = prefix
+        lastLocalSramBytes = new Uint8Array(local.bytes)
+      }
       return new Blob([local.bytes], { type: 'application/octet-stream' })
     }
     return null
@@ -525,37 +594,62 @@ export function createSaveSlotsManager({
   async function syncSramIfChanged(input) {
     const identity = getIdentity?.()
     const prefix = buildKeyPrefix(identity)
+    const callEpoch = stateEpoch
     if (!prefix || !identity?.romId) return false
 
     const bytes = await toUint8Array(input)
     if (!bytes || bytes.byteLength === 0) return false
 
-    if (lastSramPrefix === prefix && bytesEqual(lastSramBytes, bytes)) {
+    const authed = Boolean(isAuthenticated?.() && typeof apiClient?.saveUpload === 'function')
+    const localUnchanged = lastLocalSramPrefix === prefix && bytesEqual(lastLocalSramBytes, bytes)
+    const cloudUnchanged = !authed || (lastCloudSramPrefix === prefix && bytesEqual(lastCloudSramBytes, bytes))
+
+    if (localUnchanged && cloudUnchanged) {
       return false
     }
 
-    await writeLocalSlotRecord(identity, SRAM_SLOT, bytes)
-    if (isAuthenticated?.() && typeof apiClient?.saveUpload === 'function') {
+    const nowMs = Date.now()
+    if (!localUnchanged) {
+      await writeLocalSlotRecord(identity, SRAM_SLOT, bytes, null, {
+        pendingSync: true,
+        updatedAt: nowMs,
+      })
+      if (callEpoch === stateEpoch && buildKeyPrefix(getIdentity?.()) === prefix) {
+        lastLocalSramPrefix = prefix
+        lastLocalSramBytes = new Uint8Array(bytes)
+      }
+    }
+
+    if (authed && !cloudUnchanged) {
       try {
-        await apiClient.saveUpload(
+        const uploaded = await apiClient.saveUpload(
           identity.romId,
           identity.buildId,
           new Blob([bytes], { type: 'application/octet-stream' }),
           SRAM_SLOT,
         )
+        await writeLocalSlotRecord(identity, SRAM_SLOT, bytes, null, {
+          pendingSync: false,
+          updatedAt: toTimestampMs(uploaded?.updatedAt) || nowMs,
+        })
+        if (callEpoch === stateEpoch && buildKeyPrefix(getIdentity?.()) === prefix) {
+          lastCloudSramPrefix = prefix
+          lastCloudSramBytes = new Uint8Array(bytes)
+        }
       } catch {
-        // Keep local copy even if network fails; still mark synced for current bytes
+        // Keep pendingSync: true so the next periodic tick or exit flush retries cloud upload
       }
     }
 
-    lastSramPrefix = prefix
-    lastSramBytes = new Uint8Array(bytes)
     return true
   }
 
   function resetSyncState() {
-    lastSramPrefix = null
-    lastSramBytes = null
+    stateEpoch += 1
+    lastLocalSramPrefix = null
+    lastLocalSramBytes = null
+    lastCloudSramPrefix = null
+    lastCloudSramBytes = null
     primedPrefix = null
     revokeObjectUrls()
   }

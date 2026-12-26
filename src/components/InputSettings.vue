@@ -82,7 +82,7 @@ const props = defineProps({
   platform: { type: String, default: null },
   canHotApply: { type: Boolean, default: false },
 })
-defineEmits(['close', 'apply-now'])
+const emit = defineEmits(['close', 'apply-now'])
 
 const { mapping, setKeyboard, setGamepad, resetKeyboard, resetGamepad } = useInputMapping()
 const initialSnapshot = JSON.stringify(mapping.value)
@@ -117,8 +117,20 @@ function startListen(btn) { listening.value = btn; gpListening.value = null }
 function startGpListen(btn) { gpListening.value = btn; listening.value = null }
 
 function onKey(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    if (listening.value !== null || gpListening.value !== null) {
+      listening.value = null
+      gpListening.value = null
+    } else {
+      emit('close')
+    }
+    return
+  }
   if (!listening.value) return
   e.preventDefault()
+  e.stopPropagation()
   setKeyboard(listening.value, normalizeKeyboardKey(e.key, e.code, e.location))
   listening.value = null
 }

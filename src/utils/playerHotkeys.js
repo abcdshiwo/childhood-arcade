@@ -12,7 +12,6 @@ export function resolvePlayerHotkey(
   } = {},
 ) {
   if (!event || isEditableEventTarget(event.target)) return null
-  if (event.ctrlKey || event.altKey || event.metaKey) return null
   if (inputModalOpen) return null
 
   const normalized = normalizeKeyboardKey(event.key, event.code, event.location)
@@ -27,6 +26,7 @@ export function resolvePlayerHotkey(
   const code = event.code || ''
   const isTab = key === 'Tab' || code === 'Tab'
 
+  // Check Tab keyup BEFORE modifier guard so Alt+Tab release always clears fast-forward
   if (event.type === 'keyup') {
     if (isTab && !isRoomMode && !isGuestMode) {
       return { action: 'fast-forward-off', preventDefault: true }
@@ -34,6 +34,7 @@ export function resolvePlayerHotkey(
     return null
   }
 
+  if (event.ctrlKey || event.altKey || event.metaKey) return null
   if (event.type !== 'keydown') return null
 
   if (event.repeat) {

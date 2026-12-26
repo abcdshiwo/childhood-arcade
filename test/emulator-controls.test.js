@@ -232,3 +232,49 @@ test('useEmulator supports non-blocking extractSram, runtime controls, and in-pl
   assert.equal(preparedCalls[1].retroarchConfig.input_player1_a, 'l')
   assert.ok(commands.includes('LOAD_STATE:STATE-BYTES'))
 })
+
+test('useEmulator closes captured AudioContext on destroy to prevent WebAudio handle leaks', async () => {
+  const { FakeAudioContext } = createFakeAudioEnv()
+  let closedCount = 0
+  FakeAudioContext.prototype.close = function close() {
+    closedCount += 1
+  }
+  const origAudioCtx = globalThis.AudioContext
+  globalThis.AudioContext = FakeAudioContext
+
+  try {
+    const canvasEl = {
+      style: {},
+      isConnected: true,
+      setAttribute() {},
+      classList: { add() {} },
+      focus() {},
+      remove() {},
+    }
+    const emu = useEmulator({
+      documentRef: { fullscreenElement: null, createElement: () => ({ ...canvasEl, style: {} }) },
+      navigatorRef: {},
+      prepare: async () => ({
+        getCanvas: () => canvasEl,
+        async start() {
+          // Core creates AudioContext during start()
+          new globalThis.AudioContext()
+        },
+        async exit() {},
+      }),
+      registerBeforeUnmount: () => {},
+    })
+    emu.wrapperRef.value = { append() {} }
+    await emu.boot({
+      core: 'fceumm',
+      coreJsUrl: '/fceumm.js',
+      coreWasmUrl: '/fceumm.wasm',
+      rom: { fileName: 'a.nes', fileContent: new Uint8Array([1]) },
+    })
+    assert.equal(closedCount, 0)
+    await emu.destroy()
+    assert.equal(closedCount, 1)
+  } finally {
+    globalThis.AudioContext = origAudioCtx
+  }
+})

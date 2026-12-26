@@ -26,6 +26,12 @@ describe('InputSettings hot-apply remapping', () => {
 
       const firstSlot = wrapper.get('.is-slot')
       await firstSlot.trigger('click')
+      // Escape while listening cancels rebind instead of binding 'escape'
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('[data-testid="apply-input-now"]').exists()).toBe(false)
+
+      await firstSlot.trigger('click')
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }))
       await wrapper.vm.$nextTick()
 

@@ -32,7 +32,7 @@ export function parseSaveSlot(raw, { allowSram = true } = {}) {
   if (!Number.isInteger(parsed) || parsed < minSlot || parsed > MAX_STATE_SLOT) {
     return null
   }
-  return parsed
+  return parsed === 0 ? 0 : parsed
 }
 
 function userBuildSaveDir(userId, buildFingerprint) {
@@ -49,10 +49,20 @@ function slotThumbnailPath(userId, buildFingerprint, slot) {
   return join(userBuildSaveDir(userId, buildFingerprint), `slot-${slot}.png`)
 }
 
-function updatedVersionToken(updatedAt) {
-  if (updatedAt instanceof Date) return updatedAt.getTime()
-  const numeric = Number(updatedAt)
-  return Number.isFinite(numeric) ? numeric : 0
+function updatedVersionToken(updatedAt, filePath = null) {
+  let token = 0
+  if (updatedAt instanceof Date) token = updatedAt.getTime()
+  else {
+    const numeric = Number(updatedAt)
+    token = Number.isFinite(numeric) ? (numeric < 1e11 ? numeric * 1000 : numeric) : 0
+  }
+  if (filePath) {
+    try {
+      const mtime = Math.trunc(statSync(filePath).mtimeMs)
+      if (mtime > token) token = mtime
+    } catch {}
+  }
+  return token
 }
 
 function serialize(row, extras = {}) {
@@ -141,12 +151,19 @@ saveRoutes.get('/:romId/slots', requireAuth, async (c) => {
   const sramRow = rows.find((r) => r.slot === SRAM_SLOT) || null
   const sramExists = Boolean(sramRow && existsSync(sramRow.filePath))
 
+  const seenSlots = new Set()
   const slots = rows
-    .filter((r) => r.slot >= MIN_STATE_SLOT && r.slot <= MAX_STATE_SLOT)
+    .filter((r) => {
+      if (r.slot < MIN_STATE_SLOT || r.slot > MAX_STATE_SLOT) return false
+      if (!existsSync(r.filePath)) return false
+      if (seenSlots.has(r.slot)) return false
+      seenSlots.add(r.slot)
+      return true
+    })
     .map((row) => {
       const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, row.slot)
       const hasThumbnail = Boolean(thumbPath && existsSync(thumbPath))
-      const v = updatedVersionToken(row.updatedAt)
+      const v = updatedVersionToken(row.updatedAt, hasThumbnail ? thumbPath : null)
       return serialize(row, {
         hasThumbnail,
         thumbnailUrl: hasThumbnail
@@ -192,7 +209,7 @@ saveRoutes.put('/:romId/thumbnail', requireAuth, async (c) => {
   mkdirSync(dir, { recursive: true })
   const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
   await writeFile(thumbPath, buf)
-  const v = updatedVersionToken(row.updatedAt) || Date.now()
+  const v = updatedVersionToken(row.updatedAt, thumbPath) || Date.now()
   return c.json({
     ok: true,
     slot,
@@ -302,26 +319,51 @@ saveRoutes.post('/:romId', requireAuth, async (c) => {
     try { unlinkSync(thumbPath) } catch {}
   }
 
-  // Upsert DB row
-  const existing = (await db.select().from(saveStates)
-    .where(saveIdentityWhere(me.id, buildId, slot))
-    .limit(1))[0]
+  // Atomic transactional upsert (revives soft-deleted rows and cleans up any historical duplicates)
+  const row = db.transaction((tx) => {
+    const candidates = tx
+      .select()
+      .from(saveStates)
+      .where(and(
+        eq(saveStates.userId, me.id),
+        eq(saveStates.romBuildId, buildId),
+        eq(saveStates.slot, slot),
+      ))
+      .orderBy(asc(saveStates.id))
+      .all()
 
-  let row
-  if (existing) {
-    [row] = await db.update(saveStates)
-      .set({ filePath, fileSize: buf.length, updatedAt: new Date() })
-      .where(eq(saveStates.id, existing.id))
+    if (candidates.length > 0) {
+      const [primary, ...duplicates] = candidates
+      for (const dup of duplicates) {
+        if (dup.status !== STATUS.deleted) {
+          tx.update(saveStates).set({ status: STATUS.deleted }).where(eq(saveStates.id, dup.id)).run()
+        }
+      }
+      return tx
+        .update(saveStates)
+        .set({
+          filePath,
+          fileSize: buf.length,
+          status: STATUS.normal,
+          updatedAt: new Date(),
+        })
+        .where(eq(saveStates.id, primary.id))
+        .returning()
+        .get()
+    }
+
+    return tx
+      .insert(saveStates)
+      .values({
+        userId: me.id,
+        ...resolved.identity,
+        slot,
+        filePath,
+        fileSize: buf.length,
+      })
       .returning()
-  } else {
-    [row] = await db.insert(saveStates).values({
-      userId: me.id,
-      ...resolved.identity,
-      slot,
-      filePath,
-      fileSize: buf.length,
-    }).returning()
-  }
+      .get()
+  })
   return c.json(serialize(row))
 })
 
@@ -336,15 +378,18 @@ saveRoutes.delete('/:romId', requireAuth, async (c) => {
 
   const resolved = await resolveBuildIdentity({ romId, buildId, user: me })
   if (resolved.error) return c.json({ error: resolved.error }, resolved.status)
-  const row = (await db.select().from(saveStates)
+  const matchingRows = await db.select().from(saveStates)
     .where(saveIdentityWhere(me.id, buildId, slot))
-    .limit(1))[0]
-  if (!row) return c.json({ ok: true })
-  try { unlinkSync(row.filePath) } catch {}
+  if (matchingRows.length === 0) return c.json({ ok: true })
+  for (const row of matchingRows) {
+    try { unlinkSync(row.filePath) } catch {}
+  }
   const thumbPath = slotThumbnailPath(me.id, resolved.build.buildFingerprint, slot)
   if (thumbPath) {
     try { unlinkSync(thumbPath) } catch {}
   }
-  await db.update(saveStates).set({ status: STATUS.deleted }).where(eq(saveStates.id, row.id))
+  await db.update(saveStates)
+    .set({ status: STATUS.deleted })
+    .where(saveIdentityWhere(me.id, buildId, slot))
   return c.json({ ok: true })
 })

@@ -10,11 +10,15 @@
           <strong>{{ item.label }}</strong>
           <kbd>{{ item.bound }}</kbd>
         </span>
-        <span class="kh-sep">·</span>
-        <span class="kh-chip kh-hotkey"><kbd>F5</kbd>快存</span>
-        <span class="kh-chip kh-hotkey"><kbd>F8</kbd>快读</span>
-        <span class="kh-chip kh-hotkey"><kbd>F2</kbd>存档槽</span>
-        <span v-if="showFastForwardHint" class="kh-chip kh-hotkey"><kbd>Tab</kbd>加速</span>
+        <template v-if="canSave || showFastForwardHint">
+          <span class="kh-sep">·</span>
+          <template v-if="canSave">
+            <span class="kh-chip kh-hotkey"><kbd>F5</kbd>快存</span>
+            <span class="kh-chip kh-hotkey"><kbd>F8</kbd>快读</span>
+            <span class="kh-chip kh-hotkey"><kbd>F2</kbd>存档槽</span>
+          </template>
+          <span v-if="showFastForwardHint" class="kh-chip kh-hotkey"><kbd>Tab</kbd>加速</span>
+        </template>
       </div>
       <button
         type="button"
@@ -38,6 +42,7 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   platform: { type: String, default: 'arcade' },
   keyboardMapping: { type: Object, default: () => ({}) },
+  canSave: { type: Boolean, default: true },
   showFastForwardHint: { type: Boolean, default: true },
 })
 
@@ -59,13 +64,22 @@ const faceAndSystemItems = computed(() => {
   const labels = p?.buttonLabels || {}
   const kb = props.keyboardMapping || {}
 
-  return BUTTON_DEFS
-    .filter((b) => b.group !== 'dpad' && b.group !== 'shoulder' && allowed.has(b.key))
-    .map((b) => ({
-      key: b.key,
-      label: labels[b.key] || (props.platform === 'arcade' && b.key === 'select' ? '投币' : b.label),
-      bound: displayKey(kb[b.key]),
-    }))
+  const candidates = BUTTON_DEFS.filter((b) => {
+    if (!allowed.has(b.key) || b.group === 'dpad') return false
+    if (b.group === 'shoulder') return Boolean(labels[b.key])
+    return true
+  }).map((b) => ({
+    key: b.key,
+    group: b.group === 'system' ? 'system' : 'action',
+    label: labels[b.key] || (props.platform === 'arcade' && b.key === 'select' ? '投币' : b.label),
+    bound: displayKey(kb[b.key]),
+  }))
+
+  return candidates.sort((a, b) => {
+    if (a.group !== b.group) return a.group === 'action' ? -1 : 1
+    if (a.group === 'system') return 0
+    return String(a.label).localeCompare(String(b.label), undefined, { numeric: true })
+  })
 })
 </script>
 

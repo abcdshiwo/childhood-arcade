@@ -149,6 +149,54 @@ test('guest/local fallback stores multi-slot blobs, migrates legacy localStorage
   assert.equal(imported.slot, 3)
   assert.equal(await imported.blob.text(), 'IMPORTED-STATE-3')
   assert.equal(manager.activeManualSlot.value, 3)
+
+  // Quick-load must pick newly saved slot 3, NOT re-stamp legacy localStorage slot 0 as newer!
+  const quick = await manager.quickLoadLatest()
+  assert.equal(quick.slot, 3)
+  assert.equal(await quick.blob.text(), 'IMPORTED-STATE-3')
+})
+
+test('offline or rejected cloud upload preserves newer local pendingSync record over stale cloud save', async () => {
+  let rejectUpload = false
+  const cloudStore = new Map()
+  const mockApi = {
+    async saveSlots(romId, buildId) {
+      const row = cloudStore.get(1)
+      return {
+        slots: row ? [{ id: 1, romId, romBuildId: buildId, slot: 1, size: row.size, updatedAt: row.updatedAt }] : [],
+        sram: { exists: false, size: null, updatedAt: null },
+      }
+    },
+    async saveUpload(_romId, _buildId, blob, slot) {
+      if (rejectUpload) throw new Error('network offline or 413')
+      cloudStore.set(slot, { blob: new Blob([await blob.arrayBuffer()]), size: blob.size, updatedAt: 1000 })
+      return { slot, size: blob.size, updatedAt: 1000 }
+    },
+    async saveLoad(_romId, _buildId, slot) {
+      return cloudStore.get(slot)?.blob || null
+    },
+  }
+
+  const manager = createSaveSlotsManager({
+    getIdentity: makeBuildIdentity,
+    isAuthenticated: () => true,
+    apiClient: mockApi,
+    storage: createMockStorage(),
+  })
+
+  // First save succeeds to cloud
+  await manager.saveToSlot(1, { state: new Blob(['OLD-CLOUD-STATE']) })
+  assert.equal((await manager.loadFromSlot(1)).source, 'cloud')
+
+  // Second save fails cloud upload -> falls back to local with pendingSync=true
+  rejectUpload = true
+  const fallbackRes = await manager.saveToSlot(1, { state: new Blob(['NEWER-LOCAL-FALLBACK']) })
+  assert.equal(fallbackRes.source, 'local')
+
+  // Loading slot 1 must return the newer local fallback, NOT the stale cloud state!
+  const loaded = await manager.loadFromSlot(1)
+  assert.equal(loaded.source, 'local')
+  assert.equal(await loaded.blob.text(), 'NEWER-LOCAL-FALLBACK')
 })
 
 test('syncSramIfChanged deduplicates identical SRAM bytes and uploads only on mutation', async () => {
