@@ -1,4 +1,4 @@
-# 童年游戏厅 · Childhood Arcade
+# 童年游戏厅 · Childhood Arcade v2
 
 ```
  ██████ ██   ██ ██ ██      ██████  ██   ██  ██████   ██████  ██████
@@ -9,206 +9,193 @@
                 ▸  ARCADE · 1985 - 2026 · INSERT COIN  ◂
 ```
 
-> 自托管的 **8090 怀旧游戏厅** · 14 个主流平台 · 云存档 · 浏览器内对战
-> 作者 **YiZe**
+> 自托管的 **多平台怀旧游戏厅 v2** · SHA-256 内容寻址构建库 · 18 款内置模拟器核心 · 云存档 · WebRTC + TURN 跨网联机对战
+> Maintained by **[abcdshiwo](https://github.com/abcdshiwo/childhood-arcade)**
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-6366F1.svg)](./LICENSE)
-![stack](https://img.shields.io/badge/stack-Vue%203%20·%20Hono%20·%20SQLite-6366F1)
-![vibe](https://img.shields.io/badge/vibe-modern%20slate%20·%20indigo-6366F1)
+![version](https://img.shields.io/badge/version-v2.0.0-6366F1)
+![stack](https://img.shields.io/badge/stack-Vue%203%20·%20Hono%204%20·%20SQLite-6366F1)
+![node](https://img.shields.io/badge/node-%E2%89%A524-10B981)
 
-示例网站：https://game.520hello.cn/
-
-在自家服务器 / NAS 上开一间童年游戏厅——**街机 / FC / SFC / GB / GBA / MD / PS1** 一条龙，浏览器直接开玩，多端云存档，WebRTC 一键开房和朋友对战。底层 libretro，不装客户端。
-
----
-
-## 🎯 一图理解
-
-| 别家 | 童年游戏厅 |
-|---|---|
-| 一个模拟器 = 一个网站 | **14 平台统一收藏柜** |
-| Cookie 登录、单机 | **账号 + 多端云存档 + 收藏** |
-| 联机要装客户端 | **浏览器开房**，一个房间码，游客也能围观 |
-| 房主掉线房间就没了 | **房间常驻**，主机刷新不丢 |
-| 核心靠海外 CDN | **全部本地化**（`data/cores/` 预置 ~100 MB）|
-| 按键 ABXY 一刀切 | **按平台原生按键**（街机 ABCD / MD ABCXYZ / PS1 ◯✕△□）|
+在自己的服务器、家庭主机或 NAS 上一键部署专属怀旧游戏厅——全面覆盖 **街机（CPS1 / CPS2 / Neo Geo / PGM / 经典街机）与 FC / FDS / SFC / GB / GBC / GBA / MD / SMS / GG / PS1** 等 14 大平台。无需安装任何客户端，打开浏览器即可游玩、跨端同步云存档，并通过房间码邀请好友跨网 WebRTC 实时同屏对战或围观聊天。
 
 ---
 
-## ✨ 功能
+## 🌟 v2 核心架构与特性
 
-**游戏库** · 14 平台 / FBNeo + MAME2003+ / 任天堂全家桶 / 世嘉全家桶 / PS1 · ROM 拖拽上传（100 MB，可配）· 公开 / 私密 · 多版本（原版 + 汉化 + hack）· 收藏 · 软删回收站 + 永久删除
+### 1. 内容寻址不可变游戏库（Content-Addressed Library）
+- **SHA-256 资产去重与指纹锁定**：所有核心（`.js` / `.wasm`）、BIOS 清单、ROM 归档与封面缩略图均按 SHA-256 存入 `data/library-assets/` 内容寻址仓库，引用计数保护，杜绝升级丢档与版本串档。
+- **不可变构建绑定（Immutable Build Contract）**：云存档、本地存档与联机房间严格绑定精确的 `romBuildId + coreArtifactFingerprint + contentManifestSha256`，母版（Parent）与变体/克隆（Split Clone）依赖链自动解析。
+- **分层信任上传策略**：
+  - **网页手动上传**：上传后即可单机游玩或创建好友联机房间；管理员可直接设为公开，普通用户默认私密（管理员可在后台一键开启「允许普通用户公开手动上传的 ROM」）。
+  - **批量审计导入管线**：支持基于 DAT 契约与 Headless Chromium WebGL 冒烟验证（`tools/arcade-import/` & `tools/arcade-smoke/`）的大规模街机库导入与回滚。
 
-**模拟器** · Nostalgist 0.21 · retroarch-emscripten-build v1.22.2 · Rewind + Run-Ahead 默认开 · 屏幕唤醒锁 · 按平台原生按键命名 + 配色（街机 ABCD / MD 六键 / SNES 四色菱形 / PS1 符号）· 键盘 / 手柄 / 虚拟摇杆自定义映射
+### 2. 14 大平台 · 18 款本地化核心开箱即用
+- **零外部 CDN 依赖**：仓库 `data/cores/` 与 `data/bios/` 内置全部 18 款 Emscripten WASM 核心及街机 / FDS 开源固件，全新空库首次启动时自动完成契约建表与核心注册，离线内网亦可直接运行。
+- **多街机核心精准覆盖**：内置 `fbneo`、`mame2003_plus`、`fbalpha2012`、`fbalpha2012_cps1`、`fbalpha2012_cps2` 五大街机核心，搭配 **656 款经典街机中英双语目录**、作品搜索（中文名 / 英文名 / Set Name）与克隆版本切换。
+- **街机专属拟真体验**：可开关的 **CRT 扫描线显示滤镜**（主机画布与联机客机视频流同步生效，零重启切换）以及顶部工具栏独立 **投币 / 开始** 可靠脉冲按键。
 
-**移动端 H5** · 8 向虚拟摇杆 · **MOBA 多点触控**（手指滑到哪按哪，王者荣耀手感）· **连发开关**持久化 · `env(safe-area-inset-*)` 全四边安全区 · 禁长按菜单 / 文本选中 · 横屏紧凑布局
+### 3. 跨网 WebRTC + TURN 联机对战大厅
+- **免客户端浏览器开房**：支持公开大厅房间、6 位房间码直连与 bcrypt 密码房；支持「双人对战模式」与「仅围观聊天模式」切换。
+- **跨运营商 NAT 穿透与断线自愈**：内置 Coturn 动态短期 HMAC 凭证签发（`TURN_URLS` + `TURN_SHARED_SECRET`）、按协商轮次隔离的 ICE 候选缓冲与指数退避自动重连；房主刷新页面房间不销毁。
+- **聊天与操控互不干扰**：房间侧边栏聊天输入框与主机 RetroArch 监听、客机按键转发完全隔离，打字聊天不会误触投币或角色动作。
 
-**联机对战** · 公开房间大厅 + 房间码 + bcrypt 密码房 · **游客免登陆围观**（收视频流 + 聊天，自动分配「访客-xxxx」）· 主机 `canvas.captureStream` + `AudioContext` → WebRTC · 访客输入反向回传主机派发为 P2 F-key · 房主掉线 / 刷新房间不丢 · admin killswitch
-
-**账号 + 云存档** · 注册 / 登录 / 改密 · DB session（可撤销，记 IP/UA）· `/api/saves` 多端同步，游客 fallback 到 localStorage · 首次 seed 管理员 `admin/admin123`（**务必改**）
-
-**主题** · Modern Slate（温暖 stone + Indigo-500）· 完整语义色板 CSS token · 浅 / 深色一键切（固化到 localStorage）
-
-**管理后台** · 用户 / ROM 跨用户管理 · 站点设置 · BIOS 列表 · netplay 开关
+### 4. 全端操控与自适应部署体验
+- **桌面与移动 H5 兼顾**：按平台原生按键布局与配色（街机 ABCD / MD 六键 / SFC 四色 / PS1 符号）、键盘与手柄自定义映射、移动端 8 向摇杆 + **MOBA 滑触多键** + **持久化连发开关**。
+- **局域网 HTTP 与公网 HTTPS 自适应会话**：默认 `COOKIE_SECURE=auto` 自动识别局域网 `http://<NAS-IP>:3000` 与反向代理 `X-Forwarded-Proto: https`，无需手工折腾环境变量即可正常登录。
 
 ---
 
-## 🚀 部署
+## 🎮 支持平台与核心矩阵
 
-### 本地部署
+| 平台标识 | 平台名称 | 默认核心 | 备选内置核心 | 常见格式 |
+|---|---|---|---|---|
+| `arcade` | 街机 Arcade | `fbneo` | `mame2003_plus`, `fbalpha2012`, `fbalpha2012_cps1`, `fbalpha2012_cps2` | `.zip` |
+| `nes` / `famicom` | 红白机 FC / NES | `fceumm` | `nestopia`, `quicknes` | `.nes`, `.zip` |
+| `fds` | 磁碟机 Famicom Disk System | `fceumm` | `nestopia` | `.fds`, `.zip` |
+| `sfc` / `snes` | 超级任天堂 SFC / SNES | `snes9x` | — | `.sfc`, `.smc`, `.zip` |
+| `gb` / `gbc` | Game Boy / Color | `mgba` | `gambatte`, `gearboy`, `tgbdual` | `.gb`, `.gbc`, `.zip` |
+| `gba` | Game Boy Advance | `mgba` | `vba_next` | `.gba`, `.zip` |
+| `megadrive` / `genesis` | 世嘉 MD / Genesis | `genesis_plus_gx` | `picodrive` | `.md`, `.bin`, `.gen`, `.zip` |
+| `sms` / `gamegear` | Master System / Game Gear | `genesis_plus_gx` | `gearsystem` | `.sms`, `.gg`, `.zip` |
+| `psx` | PlayStation 1 | `pcsx_rearmed` | — | `.bin`, `.cue`, `.chd`, `.pbp` |
 
-适合二次开发、源码运行或直接在服务器上用 Node.js 托管。
+> 注：仓库已内置街机与 FDS 所需基础固件；如需游玩 PS1 游戏，可将自备 PSX BIOS 文件放入 `data/bios/psx/` 后重启服务自动纳管。
 
-**环境要求**
+---
 
-- Node.js 24+
-- npm
+## 🚀 快速开始
+
+### 方式一：Docker Compose 一键部署（推荐）
+
+仓库内置多阶段 `Dockerfile` 与开箱即用的 `docker-compose.yml`：
 
 ```bash
-# 1. 安装依赖
-npm install
+git clone https://github.com/abcdshiwo/childhood-arcade.git
+cd childhood-arcade
 
-# 2. 开发模式
-npm run dev
+# 本地构建并后台启动
+docker compose up -d --build
 ```
 
-开发模式默认启动：
+启动后浏览器访问：`http://localhost:3000`（或 `http://<你的服务器或NAS局域网IP>:3000`）。
 
-- API：`http://localhost:3000`
-- Web：`http://localhost:5173`（已代理 `/api`）
+- **初始管理员账号**：`admin`
+- **初始管理员密码**：`admin123`（**首次登录后请立即在个人页修改密码，或在启动前通过环境变量设置强密码**）
+- **持久化卷**：`./data:/data`（包含 SQLite 数据库 `app.db`、内容寻址资产库 `library-assets/` 与存档 `saves/`，容器重建不会丢失数据）
 
-生产运行：
+### 方式二：Node.js 源码运行 / 二次开发
+
+**环境要求**：Node.js `>= 24`（需具备编译 `better-sqlite3` 的基础工具链或预编译环境）、npm。
 
 ```bash
 # 1. 安装依赖
 npm ci
 
-# 2. 构建前端
+# 2. 复制环境变量模板（全部可选）
+cp .env.example .env
+
+# 3. 开发模式（并发启动 Hono API :3000 + Vite HMR :5173）
+npm run dev
+```
+
+生产构建与启动：
+
+```bash
+npm ci
 npm run build
-
-# 3. 可选：裁剪为生产依赖
-npm prune --omit=dev
-
-# 4. 启动服务
 npm start
 ```
 
-生产模式默认访问：`http://localhost:3000`
+---
 
-仓库已在 `data/cores/` + `data/bios/` 预置全部核心 + 街机 / FDS BIOS，无需额外下载。PSX BIOS 需自备放入 `data/bios/psx/`。
+## ⚙️ 环境变量说明
 
-### Docker 部署
+所有环境变量均为可选，默认配置即可直接启动：
 
-镜像地址：[yize8888/childhood-arcade](https://hub.docker.com/r/yize8888/childhood-arcade)
-
-#### docker run
-
-```bash
-docker run -d \
-  --name childhood-arcade \
-  --restart unless-stopped \
-  -p 3000:3000 \
-  -v ./data:/data \
-  -e MAX_UPLOAD_BYTES=104857600 \
-  yize8888/childhood-arcade:latest
-```
-
-启动后访问：`http://服务器IP:3000`
-
-#### Docker Compose
-
-```yaml
-services:
-  childhood-arcade:
-    image: yize8888/childhood-arcade:latest
-    container_name: childhood-arcade
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      MAX_UPLOAD_BYTES: "104857600"
-      # 首次启动默认管理员：admin / admin123
-      # 建议首次登录后立即修改密码，或取消下面两行注释自定义初始账号
-      # ADMIN_USERNAME: admin
-      # ADMIN_PASSWORD: your-strong-password
-    volumes:
-      - ./data:/data
-```
-
-启动：
-
-```bash
-docker compose up -d
-```
-
-更新镜像：
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-如果想从源码本地构建镜像：
-
-```bash
-docker compose up -d --build
-```
-
-### 环境变量（全部可选）
-
-| 变量 | 默认 | 说明 |
+| 变量名 | 默认值 | 说明 |
 |---|---|---|
-| `PORT` | `3000` | HTTP 端口 |
-| `DB_PATH` | `data/app.db` | SQLite 文件 |
-| `UPLOADS_DIR` | `data/uploads` | ROM 上传 |
-| `BIOS_DIR` | `data/bios` | BIOS |
-| `SAVES_DIR` | `data/saves` | 云存档 |
-| `CORES_DIR` | `data/cores` | 本地核心 |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin123` | 首次 seed |
-| `MAX_UPLOAD_BYTES` | `104857600` | 单 ROM 上限 |
-
-### 反代要点
-
-单端口 3000 同时跑 HTTP + WebSocket (`/api/rooms/:code/ws`)，反代需透传 `Upgrade` + `Connection`，连接超时 ≥ 60 s。WebRTC 默认用 Google + Cloudflare 公共 STUN，CGNAT 需自建 TURN。
-
----
-
-## 🏗 架构
-
-```
-┌────────────────── Browser (Vue 3) ───────────────────┐
-│  Gallery → Player (Nostalgist WASM)                  │
-│     ↓ canvas.captureStream + AudioContext            │
-│  WebRTC PeerConnection ←─ DataChannel (guest input)  │
-└───────────────┬──────────────────────────────────────┘
-                │ WebSocket /api/rooms/:code/ws
-┌───────────────▼──────────────────────────────────────┐
-│  Hono 4   +  /auth /roms /rooms /saves /bios /cores  │
-│  room-hub (in-memory peer map) + signaling relay     │
-└───────────────┬──────────────────────────────────────┘
-                │ Drizzle ORM
-┌───────────────▼──────────────────────────────────────┐
-│  SQLite (better-sqlite3, WAL)                        │
-│  users · sessions · roms · rooms · saves · favorites │
-└──────────────────────────────────────────────────────┘
-```
-
-- 视频 / 输入 **端到端**，服务器不参与
-- ROM 在 `data/uploads`，镜像升级不丢
-- 核心本地托管，完全离线可用
-- 房间仅在房主显式关闭或 admin 软删时失效
-
-**技术栈** · Vue 3 · Vite 6 · Hono 4 · @hono/node-ws · Nostalgist 0.21 · better-sqlite3 · Drizzle ORM · bcryptjs · 原生 WebSocket + WebRTC · 纯手写 CSS（无 UI 框架）
+| `PORT` | `3000` | HTTP 与 WebSocket 共用监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址（公网反代双机部署可设为 `127.0.0.1`） |
+| `DB_PATH` | `data/app.db` | SQLite 数据库文件路径（Docker 镜像内默认为 `/data/app.db`） |
+| `LIBRARY_ASSET_ROOT` | `data/library-assets` | SHA-256 内容寻址资产仓库根目录 |
+| `CORES_DIR` | `data/cores` | 内置 WASM 核心目录（启动时自动扫描并注册至资产库） |
+| `BIOS_DIR` | `data/bios` | 内置及用户补充的 BIOS 目录 |
+| `SAVES_DIR` | `data/saves` | 云端即时存档存储目录 |
+| `ADMIN_USERNAME` | `admin` | 空库首次启动自动创建的管理员用户名 |
+| `ADMIN_PASSWORD` | `admin123` | 空库首次启动自动创建的管理员初始密码 |
+| `COOKIE_SECURE` | `auto` | 会话 Cookie `Secure` 策略：`auto`（识别 HTTPS 与 `X-Forwarded-Proto`）、`true`、`false` |
+| `MAX_UPLOAD_BYTES` | `104857600` | 网页单文件上传体积上限（默认 100 MiB，前后端自动同步） |
+| `MAX_STATE_BYTES` | `33554432` | 单次云端即时存档体积上限（默认 32 MiB） |
+| `TURN_URLS` | 空 | 逗号分隔的 `turn:` / `turns:` 地址列表，配置后为联机房间下发穿透服务器 |
+| `TURN_SHARED_SECRET` | 空 | 与 Coturn `static-auth-secret` 对应的共享密钥，用于签发短期 HMAC 凭证 |
+| `TURN_CREDENTIAL_TTL_SECONDS` | `3600` | 动态 TURN 凭证有效期（秒，范围 `60`–`86400`） |
 
 ---
 
-## 📝 许可
+## 🌐 反向代理与公网联机部署
 
-MIT — 见 [LICENSE](./LICENSE)
+- **Nginx + WebSocket 反代**：单端口同时承载静态资源、REST API 与 `/api/rooms/:code/ws` 信令通道，反代需透传 `Upgrade`、`Connection` 与 `X-Forwarded-Proto` 请求头。
+- **跨网 TURN 中继**：跨运营商或对称型 NAT 环境下对战建议部署 Coturn。
+- 完整的生产级 **Nginx 配置模板、Coturn 配置、systemd 守护单元与双机隧道部署指南** 位于 [`deploy/README.md`](./deploy/README.md)。
 
-**不附带任何 ROM 或游戏版权内容**。请自备合法 ROM；仓库内置的 arcade BIOS 仅供研究与个人备份使用。
+---
+
+## 🏗 系统架构
+
+```
+┌─────────────────────────── Browser (Vue 3 + Vite 6) ───────────────────────────┐
+│  Gallery / MyRoms / Admin / Rooms                                              │
+│  Player ──▶ EmulatorPortal (Nostalgist 0.21 · RetroArch WASM · CRT Filter)     │
+│                │ canvas.captureStream(60) + WebAudio MediaStreamDestination    │
+│                ▼                                                               │
+│         WebRTC PeerConnection (STUN / Coturn HMAC) ◀──▶ DataChannel (P2 Input) │
+└──────────────────────────────────────┬─────────────────────────────────────────┘
+                                       │ HTTP REST + WebSocket /api/rooms/:code/ws
+┌──────────────────────────────────────▼─────────────────────────────────────────┐
+│  Hono 4 Server (server/)                                                       │
+│  ├── auth / settings / admin / saves / rooms / room-hub + turn-credentials     │
+│  ├── roms / rom-builds / cores / bios (immutable SHA-256 artifact streaming)   │
+│  └── fresh-bootstrap + core-seed + library migration state machine             │
+└──────────────────┬───────────────────────────────────────┬─────────────────────┘
+                   │ Drizzle ORM                           │ Content Store
+┌──────────────────▼──────────────────┐ ┌──────────────────▼─────────────────────┐
+│  SQLite (better-sqlite3, WAL)       │ │  data/library-assets/ & data/saves/    │
+│  users · sessions · roms · builds   │ │  SHA-256 deduplicated cores, BIOS,     │
+│  assets · validation_runs · rooms   │ │  ROM archives, thumbnails & states     │
+└─────────────────────────────────────┘ └────────────────────────────────────────┘
+```
+
+---
+
+## 🧪 测试与质量门禁
+
+项目配备三层自动化测试矩阵（Node 契约/接口测试 + Vitest 组件测试 + Playwright 真实浏览器测试）以及提交前文件审计守卫：
+
+```bash
+# 运行全部三层测试套件（Node + Component + Browser）
+npm test
+
+# 分别运行单层套件
+npm run test:node
+npm run test:component
+npm run test:browser
+
+# 提交前检查暂存区（拦截私有 ROM / 存档 / 调试截图误提交）
+npm run check:arcade-staged
+```
+
+---
+
+## 📝 开源许可与免责声明
+
+本项目基于 [MIT License](./LICENSE) 开源：
+- `Copyright (c) 2026 abcdshiwo`
+- `Copyright (c) 2026 YiZe`（致谢早期原型基础）
+
+**版权声明**：本仓库**不附带、不分发任何商业游戏 ROM 文件**。请仅上传和游玩您拥有合法授权或个人合法备份的自有 ROM；仓库内置的开源模拟器核心遵循各自上游开源协议。
 
 ```
             ▸ PRESS START TO CONTINUE ◂
-                 1985 ─ 2026
+                 1985 ─ 2026 · v2.0
 ```

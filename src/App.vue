@@ -9,9 +9,11 @@
       </Transition>
     </router-view>
     <footer v-if="showChrome" class="app-footer">
-      <span>童年游戏厅 · 作者 YiZe</span>
+      <span>{{ settings?.siteTitle || '童年游戏厅' }}</span>
       <span class="dot">·</span>
-      <span class="mono">v1.0</span>
+      <span>Maintained by abcdshiwo</span>
+      <span class="dot">·</span>
+      <span class="mono">v2.0</span>
     </footer>
   </div>
 </template>
@@ -20,8 +22,10 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from './components/AppHeader.vue'
+import { useSettings } from './composables/useSettings.js'
 
 const route = useRoute()
+const { settings } = useSettings()
 const showChrome = computed(() => !route.meta?.fullscreen)
 const isGallery = computed(() => route.name === 'Gallery')
 </script>

@@ -32,6 +32,7 @@ import {
 import { createContentStore } from '../services/content-store.js'
 import {
   canPublishManualRom,
+  experimentalPublicationEnabled,
   isManualBuildDetails,
   publicationMode,
 } from '../services/publication-policy.js'
@@ -1054,10 +1055,12 @@ romRoutes.get('/:id/thumbnail', async (c) => {
       acceptedResult: resource.acceptedResult,
     })
     : null
+  const isManualBuild = isManualBuildDetails(resource?.buildStaticFailureDetailsJson)
   const hasBatchReference = Boolean(
     compatStatus === 'unverified' &&
     resource?.isPublic &&
     Number.isInteger(resource?.buildId) &&
+    (isManualBuild || experimentalPublicationEnabled()) &&
     (await db.select({ buildId: batchBuildRefs.romBuildId })
       .from(batchBuildRefs)
       .where(eq(batchBuildRefs.romBuildId, resource.buildId))
@@ -1070,7 +1073,7 @@ romRoutes.get('/:id/thumbnail', async (c) => {
       rom: { isPublic: resource?.isPublic },
       build: { staticStatus: resource?.buildStaticStatus, compatStatus },
       hasBatchReference,
-      isManualBuild: isManualBuildDetails(resource?.buildStaticFailureDetailsJson),
+      isManualBuild,
     }),
   )
   if (!publiclyReadable) {

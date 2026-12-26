@@ -72,7 +72,12 @@ function createDatabaseFixture() {
     CREATE TABLE rom_builds (
       id INTEGER PRIMARY KEY,
       rom_id INTEGER NOT NULL,
-      static_status TEXT NOT NULL
+      static_status TEXT NOT NULL,
+      static_failure_details_json TEXT
+    );
+    CREATE TABLE batch_build_refs (
+      import_batch_id TEXT NOT NULL,
+      rom_build_id INTEGER NOT NULL
     );
     CREATE TABLE build_validation_runs (
       id INTEGER PRIMARY KEY,
