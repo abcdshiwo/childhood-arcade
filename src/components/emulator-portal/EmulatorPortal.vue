@@ -17,15 +17,31 @@ const props = defineProps({
   // clones need their parent romset mounted alongside the clone in the VFS.
   rom: { type: [Object, Array], required: true },
   bios: { type: Array, default: () => [] },
+  sram: { type: [Object, Uint8Array], default: null },
+  volume: { type: Number, default: 1 },
+  muted: { type: Boolean, default: false },
   retroarchConfig: { type: Object, default: () => ({}) },
 })
 const emit = defineEmits(['booted', 'error'])
 
 const {
   wrapperRef,
+  isPaused,
+  isFastForward,
   boot,
   saveState,
+  saveStateBundle,
   loadState,
+  extractSram,
+  pause,
+  resume,
+  togglePause,
+  restart,
+  setFastForward,
+  toggleFastForward,
+  setVolume,
+  setMuted,
+  reboot,
   canvas,
   captureAudioStream,
   toggleFullscreen,
@@ -40,6 +56,9 @@ async function start() {
       coreWasmUrl: props.coreWasmUrl,
       rom: props.rom,
       bios: props.bios,
+      sram: props.sram,
+      volume: props.volume,
+      muted: props.muted,
       retroarchConfig: props.retroarchConfig,
     })
     emit('booted')
@@ -51,6 +70,9 @@ async function start() {
 
 onMounted(() => start())
 
+watch(() => props.volume, (v) => setVolume(v))
+watch(() => props.muted, (m) => setMuted(m))
+
 watch(() => [runtimeRomKey(props.rom), props.core, props.coreJsUrl, props.coreWasmUrl], async ([newKey, newCore, newJs, newWasm], [oldKey, oldCore, oldJs, oldWasm]) => {
   if (newKey === oldKey && newCore === oldCore && newJs === oldJs && newWasm === oldWasm) return
   await destroy()
@@ -58,8 +80,21 @@ watch(() => [runtimeRomKey(props.rom), props.core, props.coreJsUrl, props.coreWa
 })
 
 defineExpose({
+  isPaused,
+  isFastForward,
   saveState,
+  saveStateBundle,
   loadState,
+  extractSram,
+  pause,
+  resume,
+  togglePause,
+  restart,
+  setFastForward,
+  toggleFastForward,
+  setVolume,
+  setMuted,
+  reboot,
   toggleFullscreen,
   captureAudioStream,
   get canvas() { return canvas() },

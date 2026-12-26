@@ -4,6 +4,7 @@
 
 import { ref, shallowRef, onBeforeUnmount } from 'vue'
 import { prepareEmulator } from './nostalgist.js'
+import { installAudioContextCapture } from '../utils/audioGainBridge.js'
 
 // Some libretro cores probe `navigator.mediaDevices.getUserMedia` on boot,
 // which pops an unwanted camera-permission prompt. We null it out during
@@ -51,12 +52,18 @@ export function useEmulator({
   const booting = ref(false)
   const error = ref(null)
   const instance = shallowRef(null)
+  const isPaused = ref(false)
+  const isFastForward = ref(false)
 
   // Cached for WebRTC's canvas.captureStream() call later
   let currentCanvas = null
   let wakeLock = null
   let lifecycleEpoch = 0
   let activeBoots = 0
+  let audioController = null
+  let currentVolume = 1
+  let currentMuted = false
+  let lastBootOptions = null
 
   async function cleanupBoot(emu, canvasElement, emulatorCanvas = null, exitEmulator = true) {
     if (instance.value === emu) instance.value = null
@@ -68,9 +75,40 @@ export function useEmulator({
     if (canvasElement !== emulatorCanvas) canvasElement?.remove?.()
   }
 
-  async function boot({ core, rom, romUrl, romFileName, coreJsUrl, coreWasmUrl, bios = [], retroarchConfig = {}, shader }) {
+  async function boot({
+    core,
+    rom,
+    romUrl,
+    romFileName,
+    coreJsUrl,
+    coreWasmUrl,
+    bios = [],
+    sram = null,
+    state = null,
+    volume,
+    muted,
+    retroarchConfig = {},
+    shader,
+  }) {
     if (!wrapperRef.value) throw new Error('wrapper not mounted')
     if (instance.value) return instance.value
+    if (volume !== undefined) currentVolume = Number(volume)
+    if (muted !== undefined) currentMuted = Boolean(muted)
+    lastBootOptions = {
+      core,
+      rom,
+      romUrl,
+      romFileName,
+      coreJsUrl,
+      coreWasmUrl,
+      bios,
+      sram,
+      retroarchConfig,
+      shader,
+    }
+    isPaused.value = false
+    isFastForward.value = false
+    audioController = null
     activeBoots += 1
     booting.value = true
     error.value = null
@@ -92,6 +130,8 @@ export function useEmulator({
         coreWasmUrl,
         rom: romInput,
         bios,
+        sram,
+        state,
         retroarchConfig,
         shader,
         element: canvasElement,
@@ -110,9 +150,17 @@ export function useEmulator({
       currentCanvas = emulatorCanvas
       if (!emulatorCanvas.isConnected) wrapperRef.value.append(emulatorCanvas)
 
+      const audioCapture = installAudioContextCapture(globalThis, {
+        volume: currentVolume,
+        muted: currentMuted,
+      })
       try { navigatorRef.mediaDevices.getUserMedia = null } catch {}
       try { await emu.start() }
-      finally { try { navigatorRef.mediaDevices.getUserMedia = originalGetUserMedia } catch {} }
+      finally {
+        audioCapture.restoreConstructor()
+        try { navigatorRef.mediaDevices.getUserMedia = originalGetUserMedia } catch {}
+      }
+      audioController = audioCapture.controller
 
       // Keep the portal layout authoritative if a core/startup hook writes
       // Nostalgist's defaults again while the emulator is starting.
@@ -178,10 +226,19 @@ export function useEmulator({
     }
   }
 
-  async function saveState() {
+  async function saveStateBundle() {
     if (!instance.value) return null
-    const { state } = await instance.value.saveState()
-    return state
+    const res = await instance.value.saveState()
+    if (!res) return null
+    return {
+      state: res.state ?? res,
+      thumbnail: res.thumbnail ?? null,
+    }
+  }
+
+  async function saveState() {
+    const bundle = await saveStateBundle()
+    return bundle?.state ?? null
   }
 
   async function loadState(blobOrArrayBuffer) {
@@ -189,12 +246,81 @@ export function useEmulator({
     await instance.value.loadState(blobOrArrayBuffer)
   }
 
+  function extractSram() {
+    const inst = instance.value
+    if (!inst) return null
+    try {
+      inst.getEmscriptenModule?.()?._cmd_savefiles?.()
+    } catch {}
+    const sramPath = inst.getEmulator?.()?.sramFilePath
+    const fs = inst.getEmscriptenFS?.()
+    if (!sramPath || !fs || typeof fs.readFile !== 'function') return null
+    try {
+      const st = typeof fs.stat === 'function' ? fs.stat(sramPath) : null
+      if (st && !(st.size > 0)) return null
+      const raw = fs.readFile(sramPath, { encoding: 'binary' })
+      if (!raw || !(raw.byteLength > 0)) return null
+      return raw instanceof Uint8Array
+        ? new Uint8Array(raw)
+        : new Uint8Array(raw.buffer || raw)
+    } catch {
+      return null
+    }
+  }
+
+  function pause() {
+    if (!instance.value) return
+    instance.value.pause?.()
+    isPaused.value = true
+  }
+
+  function resume() {
+    if (!instance.value) return
+    instance.value.resume?.()
+    isPaused.value = false
+  }
+
+  function togglePause() {
+    if (isPaused.value) resume()
+    else pause()
+  }
+
+  function restart() {
+    if (!instance.value) return
+    instance.value.restart?.()
+    isPaused.value = false
+  }
+
+  function setFastForward(enabled) {
+    const next = Boolean(enabled)
+    if (!instance.value || isFastForward.value === next) return
+    instance.value.sendCommand?.('FAST_FORWARD')
+    isFastForward.value = next
+  }
+
+  function toggleFastForward() {
+    setFastForward(!isFastForward.value)
+  }
+
+  function setVolume(volume) {
+    currentVolume = Number(volume)
+    audioController?.setVolume?.(currentVolume)
+  }
+
+  function setMuted(muted) {
+    currentMuted = Boolean(muted)
+    audioController?.setMuted?.(currentMuted)
+  }
+
   function canvas() { return currentCanvas }
 
   // Tap into Nostalgist's internal AudioContext via MediaStreamDestination so
-  // the host-mode WebRTC path can forward audio to the guest. Returns null
-  // when we can't wire it up (caller falls back to video-only).
+  // the host-mode WebRTC path can forward audio to the guest. Prefers the
+  // RWebAudio master gain bridge and falls back to legacy SDL2 / OpenAL taps.
   function captureAudioStream() {
+    const bridged = audioController?.captureStream?.()
+    if (bridged) return bridged
+
     const inst = instance.value
     if (!inst) return null
     const emuModule = inst?.getEmscripten?.()?.Module
@@ -230,10 +356,30 @@ export function useEmulator({
     const inst = instance.value
     instance.value = null
     currentCanvas = null
+    audioController = null
+    isPaused.value = false
+    isFastForward.value = false
     try { await wakeLock?.release() } catch {}
     wakeLock = null
     if (!inst) return
     try { await inst.exit() } catch {}
+  }
+
+  async function reboot({ retroarchConfig, sram, state } = {}) {
+    if (!lastBootOptions) return null
+    const nextOptions = {
+      ...lastBootOptions,
+      ...(retroarchConfig !== undefined ? { retroarchConfig } : {}),
+      ...(sram !== undefined ? { sram } : {}),
+      volume: currentVolume,
+      muted: currentMuted,
+    }
+    await destroy()
+    const bootedInstance = await boot(nextOptions)
+    if (bootedInstance && state) {
+      await loadState(state)
+    }
+    return bootedInstance
   }
 
   registerBeforeUnmount(() => { destroy() })
@@ -243,9 +389,22 @@ export function useEmulator({
     booting,
     error,
     instance,
+    isPaused,
+    isFastForward,
     boot,
     saveState,
+    saveStateBundle,
     loadState,
+    extractSram,
+    pause,
+    resume,
+    togglePause,
+    restart,
+    setFastForward,
+    toggleFastForward,
+    setVolume,
+    setMuted,
+    reboot,
     canvas,
     captureAudioStream,
     toggleFullscreen,

@@ -69,6 +69,8 @@ export function buildEmulatorOptions({
   coreWasmUrl,
   assetFetcher = cachedFetch,
   bios = [],
+  sram,
+  state,
   retroarchConfig = {},
   shader,
   element,
@@ -98,6 +100,8 @@ export function buildEmulatorOptions({
     },
   }
   if (bios?.length) options.bios = bios
+  if (sram) options.sram = sram
+  if (state) options.state = state
   if (shader) options.shader = shader
   if (element) options.element = element
 
