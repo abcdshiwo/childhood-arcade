@@ -66,9 +66,71 @@ function defaultPadIndexForPlayer(player) {
   return VALID_PAD_INDICES.has(player - 1) ? player - 1 : null
 }
 
-// RetroArch names the top-row number keys num0..num9. Browser KeyboardEvent
-// uses key="1" / code="Digit1", so keep the conversion in one place for
-// physical keys, saved mappings, room guests, gamepads and the virtual pad.
+const CODE_TO_RETROARCH_KEY = Object.freeze({
+  NumpadMultiply: 'multiply',
+  NumpadDivide: 'divide',
+  NumpadAdd: 'add',
+  NumpadSubtract: 'subtract',
+  NumpadEnter: 'kp_enter',
+  NumpadDecimal: 'kp_period',
+  NumpadEqual: 'kp_equals',
+  Delete: 'del',
+  Insert: 'insert',
+  Home: 'home',
+  End: 'end',
+  PageUp: 'pageup',
+  PageDown: 'pagedown',
+  Backspace: 'backspace',
+  Tab: 'tab',
+  CapsLock: 'capslock',
+  NumLock: 'numlock',
+  ScrollLock: 'scroll_lock',
+  PrintScreen: 'print_screen',
+  Pause: 'pause',
+  ShiftLeft: 'shift',
+  ShiftRight: 'rshift',
+  ControlLeft: 'ctrl',
+  ControlRight: 'rctrl',
+  AltLeft: 'alt',
+  AltRight: 'ralt',
+  Comma: 'comma',
+  Period: 'period',
+  Slash: 'slash',
+  Semicolon: 'semicolon',
+  Quote: 'quote',
+  BracketLeft: 'leftbracket',
+  BracketRight: 'rightbracket',
+  Minus: 'minus',
+  Equal: 'equals',
+  Backquote: 'backquote',
+  Backslash: 'backslash',
+})
+
+const RAW_KEY_TO_RETROARCH_KEY = Object.freeze({
+  ' ': 'space',
+  arrowup: 'up',
+  arrowdown: 'down',
+  arrowleft: 'left',
+  arrowright: 'right',
+  delete: 'del',
+  ',': 'comma',
+  '.': 'period',
+  '/': 'slash',
+  ';': 'semicolon',
+  "'": 'quote',
+  '[': 'leftbracket',
+  ']': 'rightbracket',
+  '-': 'minus',
+  '=': 'equals',
+  '`': 'backquote',
+  '\\': 'backslash',
+  scrolllock: 'scroll_lock',
+  printscreen: 'print_screen',
+})
+
+// RetroArch names the top-row number keys num0..num9 and uses canonical tokens
+// in rwebinput (e.g. 'del', 'kp_enter', 'kp_period', 'comma'). Keep conversion
+// in one place for physical keys, saved mappings, room guests, and pulses.
 export function normalizeKeyboardKey(rawKey, code = '', location = 0) {
   const key = String(rawKey ?? '')
   const eventCode = String(code ?? '')
@@ -80,25 +142,18 @@ export function normalizeKeyboardKey(rawKey, code = '', location = 0) {
   const keypadCode = eventCode.match(/^Numpad([0-9])$/)
   if (keypadCode) return `keypad${keypadCode[1]}`
 
-  const numpadOperators = {
-    NumpadMultiply: 'multiply',
-    NumpadDivide: 'divide',
-    NumpadAdd: 'add',
-    NumpadSubtract: 'subtract',
-  }
-  if (numpadOperators[eventCode]) return numpadOperators[eventCode]
+  if (CODE_TO_RETROARCH_KEY[eventCode]) return CODE_TO_RETROARCH_KEY[eventCode]
 
-  if (key === ' ') return 'space'
-  if (key === 'ArrowUp') return 'up'
-  if (key === 'ArrowDown') return 'down'
-  if (key === 'ArrowLeft') return 'left'
-  if (key === 'ArrowRight') return 'right'
-  if (key === 'Enter') return 'enter'
+  if (key === 'Enter') return location === 3 ? 'kp_enter' : 'enter'
   if (key === 'Shift') return location === 2 ? 'rshift' : 'shift'
+  if (key === 'Control') return location === 2 ? 'rctrl' : 'ctrl'
+  if (key === 'Alt') return location === 2 ? 'ralt' : 'alt'
 
-  const normalized = key.toLowerCase()
-  if (/^[0-9]$/.test(normalized)) return `num${normalized}`
-  return normalized
+  const lower = key.toLowerCase()
+  if (RAW_KEY_TO_RETROARCH_KEY[lower]) return RAW_KEY_TO_RETROARCH_KEY[lower]
+  if (RAW_KEY_TO_RETROARCH_KEY[key]) return RAW_KEY_TO_RETROARCH_KEY[key]
+  if (/^[0-9]$/.test(lower)) return `num${lower}`
+  return lower
 }
 
 export function normalizeKeyboardMapping(keyboard = {}) {
@@ -119,6 +174,38 @@ const SPECIAL_KEY_LABELS = Object.freeze({
   divide: '小键盘 /',
   add: '小键盘 +',
   subtract: '小键盘 -',
+  kp_enter: '小键盘 Enter',
+  kp_period: '小键盘 .',
+  kp_equals: '小键盘 =',
+  del: 'Delete',
+  insert: 'Insert',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PgUp',
+  pagedown: 'PgDn',
+  backspace: 'Backspace',
+  tab: 'Tab',
+  space: 'Space',
+  enter: 'Enter',
+  shift: 'Shift',
+  rshift: '右 Shift',
+  ctrl: 'Ctrl',
+  rctrl: '右 Ctrl',
+  alt: 'Alt',
+  ralt: '右 Alt',
+  comma: ',',
+  period: '.',
+  slash: '/',
+  semicolon: ';',
+  quote: "'",
+  leftbracket: '[',
+  rightbracket: ']',
+  minus: '-',
+  equals: '=',
+  backquote: '`',
+  backslash: '\\',
+  scroll_lock: 'ScrollLock',
+  print_screen: 'PrintScreen',
 })
 
 export function keyboardKeyLabel(key) {
@@ -132,6 +219,53 @@ export function keyboardKeyLabel(key) {
   if (SPECIAL_KEY_LABELS[normalized]) return SPECIAL_KEY_LABELS[normalized]
   return normalized
 }
+
+const RETROARCH_KEY_TO_EVENT = Object.freeze({
+  multiply: { key: '*', code: 'NumpadMultiply', location: 3 },
+  divide: { key: '/', code: 'NumpadDivide', location: 3 },
+  add: { key: '+', code: 'NumpadAdd', location: 3 },
+  subtract: { key: '-', code: 'NumpadSubtract', location: 3 },
+  kp_enter: { key: 'Enter', code: 'NumpadEnter', location: 3 },
+  kp_period: { key: '.', code: 'NumpadDecimal', location: 3 },
+  kp_equals: { key: '=', code: 'NumpadEqual', location: 3 },
+  up: { key: 'ArrowUp', code: 'ArrowUp' },
+  down: { key: 'ArrowDown', code: 'ArrowDown' },
+  left: { key: 'ArrowLeft', code: 'ArrowLeft' },
+  right: { key: 'ArrowRight', code: 'ArrowRight' },
+  enter: { key: 'Enter', code: 'Enter' },
+  space: { key: ' ', code: 'Space' },
+  escape: { key: 'Escape', code: 'Escape' },
+  tab: { key: 'Tab', code: 'Tab' },
+  backspace: { key: 'Backspace', code: 'Backspace' },
+  del: { key: 'Delete', code: 'Delete' },
+  insert: { key: 'Insert', code: 'Insert' },
+  home: { key: 'Home', code: 'Home' },
+  end: { key: 'End', code: 'End' },
+  pageup: { key: 'PageUp', code: 'PageUp' },
+  pagedown: { key: 'PageDown', code: 'PageDown' },
+  capslock: { key: 'CapsLock', code: 'CapsLock' },
+  numlock: { key: 'NumLock', code: 'NumLock' },
+  scroll_lock: { key: 'ScrollLock', code: 'ScrollLock' },
+  print_screen: { key: 'PrintScreen', code: 'PrintScreen' },
+  pause: { key: 'Pause', code: 'Pause' },
+  shift: { key: 'Shift', code: 'ShiftLeft', location: 1 },
+  rshift: { key: 'Shift', code: 'ShiftRight', location: 2 },
+  ctrl: { key: 'Control', code: 'ControlLeft', location: 1 },
+  rctrl: { key: 'Control', code: 'ControlRight', location: 2 },
+  alt: { key: 'Alt', code: 'AltLeft', location: 1 },
+  ralt: { key: 'Alt', code: 'AltRight', location: 2 },
+  comma: { key: ',', code: 'Comma' },
+  period: { key: '.', code: 'Period' },
+  slash: { key: '/', code: 'Slash' },
+  semicolon: { key: ';', code: 'Semicolon' },
+  quote: { key: "'", code: 'Quote' },
+  leftbracket: { key: '[', code: 'BracketLeft' },
+  rightbracket: { key: ']', code: 'BracketRight' },
+  minus: { key: '-', code: 'Minus' },
+  equals: { key: '=', code: 'Equal' },
+  backquote: { key: '`', code: 'Backquote' },
+  backslash: { key: '\\', code: 'Backslash' },
+})
 
 export function keyboardEventInit(key) {
   const normalized = normalizeKeyboardKey(key)
@@ -158,66 +292,63 @@ export function keyboardEventInit(key) {
     }
   }
 
-  const numpadOperators = {
-    multiply: { key: '*', code: 'NumpadMultiply' },
-    divide: { key: '/', code: 'NumpadDivide' },
-    add: { key: '+', code: 'NumpadAdd' },
-    subtract: { key: '-', code: 'NumpadSubtract' },
-  }
-  if (numpadOperators[normalized]) {
+  if (RETROARCH_KEY_TO_EVENT[normalized]) {
     return {
-      ...numpadOperators[normalized],
-      location: 3,
+      ...RETROARCH_KEY_TO_EVENT[normalized],
       bubbles: true,
       cancelable: true,
       composed: true,
     }
   }
 
-  const domKey = {
-    up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
-    enter: 'Enter', space: ' ', shift: 'Shift', rshift: 'Shift',
-    escape: 'Escape',
-  }
-  const domCode = {
-    up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
-    enter: 'Enter', space: 'Space', shift: 'ShiftLeft', rshift: 'ShiftRight',
-    escape: 'Escape',
-  }
   const functionKey = normalized.match(/^f([1-9]|1[0-5])$/)
-  const eventKey = functionKey ? normalized.toUpperCase() : (domKey[normalized] || normalized)
+  const eventKey = functionKey ? normalized.toUpperCase() : normalized
   const eventCode = functionKey
     ? normalized.toUpperCase()
-    : (domCode[normalized] || (/^[a-z]$/.test(normalized) ? `Key${normalized.toUpperCase()}` : normalized))
-  const init = {
+    : (/^[a-z]$/.test(normalized) ? `Key${normalized.toUpperCase()}` : normalized)
+  return {
     key: eventKey,
     code: eventCode,
     bubbles: true,
     cancelable: true,
     composed: true,
   }
-  if (normalized === 'rshift') init.location = 2
-  return init
 }
 
 const P2_BUTTONS = [
   'up', 'down', 'left', 'right',
   'a', 'b', 'x', 'y',
   'l', 'r', 'start', 'select',
+  'l2', 'r2',
 ]
 
-// All entries are understood by both RetroArch's config parser and its web
-// input driver. There are 27 candidates, so even 14 fully customized P1
-// buttons cannot exhaust the pool needed for P2's 12 buttons.
+// All 34 entries are understood by both RetroArch's config parser and its web
+// input driver (`rwebinput`). Even 14 fully customized P1 buttons leave >= 20
+// keys available for P2's 14 buttons.
 export const P2_KEY_POOL = [
   'keypad8', 'keypad2', 'keypad4', 'keypad6',
   'keypad1', 'keypad3', 'keypad7', 'keypad9',
   'keypad0', 'keypad5', 'multiply', 'divide',
-  'add', 'subtract',
+  'add', 'subtract', 'kp_enter', 'kp_period',
   'num0', 'num1', 'num2', 'num3', 'num4',
   'num5', 'num6', 'num7', 'num8', 'num9',
   'f13', 'f14', 'f15',
+  'insert', 'home', 'end', 'pageup', 'pagedown',
 ]
+
+export const ARCADE_FALLBACK_KEY_POOL = [
+  'f13', 'f14', 'f15',
+  'scroll_lock', 'print_screen', 'kp_equals',
+  'kp_enter', 'kp_period',
+  'insert', 'home', 'end', 'pageup', 'pagedown',
+  'add', 'subtract', 'multiply', 'divide',
+  'keypad0', 'keypad1', 'keypad2', 'keypad3', 'keypad4',
+  'keypad5', 'keypad6', 'keypad7', 'keypad8', 'keypad9',
+]
+
+const RESERVED_HOTKEY_TOKENS = new Set([
+  'f2', 'f5', 'f8', 'f9', 'f10', 'pause', 'tab', 'escape',
+])
 
 export function buildPlayer2KeyMap(player1Keyboard = {}) {
   const reserved = new Set(
@@ -234,48 +365,112 @@ export function buildPlayer2KeyMap(player1Keyboard = {}) {
 
 export const P2_KEY_MAP = buildPlayer2KeyMap(DEFAULT_KEYBOARD)
 
-// RetroArch config fragment for Netplay P2 using an already collision-free key map.
+// Complete 14-button RetroArch config fragment for Netplay P2 so no local 2P
+// key (such as l2/r2) can leak from base config and collide with Guest inputs.
 export function buildPlayer2RetroarchConfig(keyMap = P2_KEY_MAP) {
   const cfg = {}
-  for (const [btn, key] of Object.entries(keyMap)) {
-    cfg[`input_player2_${btn}`] = key
+  for (const { key } of BUTTON_DEFS) {
+    cfg[`input_player2_${key}`] = keyMap?.[key] || 'nul'
   }
   return cfg
+}
+
+// Allocates collision-free synthetic fallback keys for unbound 2P..4P `select`
+// and `start` slots at boot time so ControlPopover's "2P-4P 投币 / 开始" quick
+// buttons work via rwebinput without cluttering stored user profiles.
+export function resolveEffectiveLocalPlayerKeyMaps(players = {}) {
+  const used = new Set(RESERVED_HOTKEY_TOKENS)
+  const effective = {}
+
+  for (const player of PLAYER_IDS) {
+    const pCfg = players?.[player]
+    const rawKb = pCfg?.keyboard && typeof pCfg.keyboard === 'object'
+      ? pCfg.keyboard
+      : defaultKeyboardForPlayer(player)
+    const normalized = normalizeKeyboardMapping(rawKb)
+    effective[player] = { ...EMPTY_KEYBOARD, ...normalized }
+    for (const key of Object.values(effective[player])) {
+      if (key) used.add(key)
+    }
+  }
+
+  for (const player of [2, 3, 4]) {
+    for (const btn of ['select', 'start']) {
+      if (!effective[player][btn]) {
+        const fallback = ARCADE_FALLBACK_KEY_POOL.find((candidate) => !used.has(candidate))
+        if (fallback) {
+          used.add(fallback)
+          effective[player][btn] = fallback
+        }
+      }
+    }
+  }
+
+  return effective
+}
+
+function coercePlayerRecord(rawPlayers, player) {
+  const candidate = rawPlayers?.[player] ?? rawPlayers?.[String(player)]
+  return candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+    ? candidate
+    : null
 }
 
 export function normalizeStoredMapping(stored = null) {
   const rawPlayers = stored?.players && typeof stored.players === 'object' ? stored.players : {}
   const usedPadIndices = new Set()
-  const players = {}
+  const resolvedPads = {}
 
+  // Pass 1: honor explicit `padIndex` claims first so implicit 1P default (0)
+  // never steals an explicitly configured `{ players: { 2: { padIndex: 0 } } }`.
   for (const player of PLAYER_IDS) {
-    const rawPlayer = rawPlayers[player] || rawPlayers[String(player)] || {}
-    const legacyKb = player === 1 && !rawPlayers[1] && !rawPlayers['1'] ? stored?.keyboard : null
-    const legacyGp = player === 1 && !rawPlayers[1] && !rawPlayers['1'] ? stored?.gamepad : null
+    const rawPlayer = coercePlayerRecord(rawPlayers, player)
+    if (rawPlayer && 'padIndex' in rawPlayer) {
+      let padIndex = VALID_PAD_INDICES.has(rawPlayer.padIndex) ? rawPlayer.padIndex : null
+      if (padIndex !== null) {
+        if (usedPadIndices.has(padIndex)) padIndex = null
+        else usedPadIndices.add(padIndex)
+      }
+      resolvedPads[player] = padIndex
+    }
+  }
+
+  // Pass 2: fill default pad indices for players without an explicit padIndex.
+  for (const player of PLAYER_IDS) {
+    if (!(player in resolvedPads)) {
+      const defPad = defaultPadIndexForPlayer(player)
+      if (defPad !== null && !usedPadIndices.has(defPad)) {
+        usedPadIndices.add(defPad)
+        resolvedPads[player] = defPad
+      } else {
+        resolvedPads[player] = null
+      }
+    }
+  }
+
+  const players = {}
+  for (const player of PLAYER_IDS) {
+    const rawPlayer = coercePlayerRecord(rawPlayers, player) || {}
+    const hasExplicitP1 = Boolean(coercePlayerRecord(rawPlayers, 1))
+    const legacyKb = player === 1 && !hasExplicitP1 && stored?.keyboard && typeof stored.keyboard === 'object'
+      ? stored.keyboard
+      : null
+    const legacyGp = player === 1 && !hasExplicitP1 && stored?.gamepad && typeof stored.gamepad === 'object'
+      ? stored.gamepad
+      : null
 
     const keyboard = normalizeKeyboardMapping({
       ...defaultKeyboardForPlayer(player),
       ...(legacyKb || {}),
-      ...(rawPlayer.keyboard || {}),
+      ...(rawPlayer.keyboard && typeof rawPlayer.keyboard === 'object' ? rawPlayer.keyboard : {}),
     })
     const gamepad = {
       ...DEFAULT_GAMEPAD,
       ...(legacyGp || {}),
-      ...(rawPlayer.gamepad || {}),
+      ...(rawPlayer.gamepad && typeof rawPlayer.gamepad === 'object' ? rawPlayer.gamepad : {}),
     }
 
-    let padIndex
-    if ('padIndex' in rawPlayer) {
-      padIndex = VALID_PAD_INDICES.has(rawPlayer.padIndex) ? rawPlayer.padIndex : null
-    } else {
-      padIndex = defaultPadIndexForPlayer(player)
-    }
-    if (padIndex !== null) {
-      if (usedPadIndices.has(padIndex)) padIndex = null
-      else usedPadIndices.add(padIndex)
-    }
-
-    players[player] = { keyboard, gamepad, padIndex }
+    players[player] = { keyboard, gamepad, padIndex: resolvedPads[player] }
   }
 
   return {
@@ -289,9 +484,10 @@ export function buildMultiPlayerRetroarchConfig(players = {}) {
   const cfg = {
     input_max_users: 4,
   }
+  const effectiveKeyboards = resolveEffectiveLocalPlayerKeyMaps(players)
+
   for (const player of PLAYER_IDS) {
-    const pCfg = players[player] || {
-      keyboard: defaultKeyboardForPlayer(player),
+    const pCfg = players?.[player] || {
       gamepad: DEFAULT_GAMEPAD,
       padIndex: defaultPadIndexForPlayer(player),
     }
@@ -299,11 +495,12 @@ export function buildMultiPlayerRetroarchConfig(players = {}) {
       ? pCfg.padIndex
       : UNASSIGNED_JOYPAD_INDEX
 
+    const kb = effectiveKeyboards[player] || {}
     for (const { key } of BUTTON_DEFS) {
-      const kbKey = pCfg.keyboard?.[key]
+      const kbKey = kb[key]
       cfg[`input_player${player}_${key}`] = kbKey || 'nul'
       const gpBtn = pCfg.gamepad?.[key]
-      if (typeof gpBtn === 'number') {
+      if (Number.isInteger(gpBtn) && gpBtn >= 0) {
         cfg[`input_player${player}_${key}_btn`] = gpBtn
       }
     }

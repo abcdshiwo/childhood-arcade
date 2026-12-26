@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div class="is-overlay" @click.self="$emit('close')">
-      <div class="is-panel">
+      <div class="is-panel" :data-gp-listening="(gpListening || gpCaptureCooldown) ? '1' : null">
         <header class="is-head">
           <div class="is-head-left">
             <h2>按键设置<span v-if="platformName" class="is-plat">· {{ platformName }}</span></h2>
@@ -54,8 +54,8 @@
         </div>
 
         <div class="is-tabs">
-          <button type="button" :class="{ active: tab === 'kb' }" @click="tab = 'kb'">键盘映射</button>
-          <button type="button" :class="{ active: tab === 'gp' }" @click="tab = 'gp'">手柄按钮</button>
+          <button type="button" :class="{ active: tab === 'kb' }" @click="setTab('kb')">键盘映射</button>
+          <button type="button" :class="{ active: tab === 'gp' }" @click="setTab('gp')">手柄按钮</button>
         </div>
 
         <section class="is-grid">
@@ -106,7 +106,7 @@
           <button
             type="button"
             class="is-reset"
-            @click="tab === 'kb' ? resetKeyboard(selectedPlayer) : resetGamepad(selectedPlayer)"
+            @click="onResetCurrent"
           >
             重置 {{ selectedPlayer }}P {{ tab === 'kb' ? '键盘' : '手柄' }}
           </button>
@@ -131,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   useInputMapping,
   BUTTON_DEFS,
@@ -140,12 +140,14 @@ import {
   normalizeKeyboardKey,
 } from '../composables/useInputMapping.js'
 import { summarizeConnectedPads } from '../composables/useGamepads.js'
+import { readPhysicalGamepads } from '../utils/physicalGamepads.js'
 import { getPlatform } from '../constants/platforms.js'
 
 const props = defineProps({
   platform: { type: String, default: null },
   canHotApply: { type: Boolean, default: false },
   isGuestMode: { type: Boolean, default: false },
+  appliedSnapshot: { type: String, default: '' },
 })
 const emit = defineEmits(['close', 'apply-now'])
 
@@ -160,14 +162,41 @@ const {
   resetGamepad,
 } = useInputMapping()
 
-const initialSnapshot = JSON.stringify(mapping.value)
-const isDirty = computed(() => JSON.stringify(mapping.value) !== initialSnapshot)
+const fallbackSnapshot = JSON.stringify(mapping.value)
+const baselineSnapshot = computed(() => props.appliedSnapshot || fallbackSnapshot)
+const isDirty = computed(() => JSON.stringify(mapping.value) !== baselineSnapshot.value)
 
 const selectedPlayer = ref(1)
 const tab = ref('kb')
 const listening = ref(null)
 const gpListening = ref(null)
+const gpCaptureCooldown = ref(false)
 const connectedPads = ref([])
+
+const prevPressed = Object.create(null)
+
+function snapshotPhysicalPadButtons() {
+  const rawPads = readPhysicalGamepads().filter((p) => p && p.connected !== false)
+  for (const pad of rawPads) {
+    for (let i = 0; i < (pad.buttons?.length || 0); i++) {
+      prevPressed[`${pad.index}:${i}`] = Boolean(pad.buttons[i]?.pressed)
+    }
+  }
+}
+
+function cancelListening() {
+  listening.value = null
+  gpListening.value = null
+}
+
+watch(
+  () => props.isGuestMode,
+  (guest) => {
+    cancelListening()
+    if (guest) selectedPlayer.value = 1
+  },
+  { immediate: true },
+)
 
 const currentPlayerConfig = computed(() => {
   const p = selectedPlayer.value
@@ -187,8 +216,12 @@ const currentPadValue = computed(() => {
 
 function selectPlayer(p) {
   selectedPlayer.value = p
-  listening.value = null
-  gpListening.value = null
+  cancelListening()
+}
+
+function setTab(nextTab) {
+  tab.value = nextTab
+  cancelListening()
 }
 
 function padDeviceSuffix(idx) {
@@ -199,21 +232,30 @@ function padDeviceSuffix(idx) {
 }
 
 function onPadAssignChange(e) {
+  cancelListening()
   const raw = e.target.value
   const nextIdx = raw === 'none' ? null : Number(raw)
   setPlayerPadIndex?.(selectedPlayer.value, Number.isInteger(nextIdx) ? nextIdx : null)
 }
 
 function onApplySplitPreset() {
+  cancelListening()
   applySplitKeyboardGamepadPreset?.()
 }
 
 function onClearKey(btn) {
+  cancelListening()
   if (typeof clearKeyboardKey === 'function') {
     clearKeyboardKey(btn, selectedPlayer.value)
   } else {
     setKeyboard(btn, '', selectedPlayer.value)
   }
+}
+
+function onResetCurrent() {
+  cancelListening()
+  if (tab.value === 'kb') resetKeyboard(selectedPlayer.value)
+  else resetGamepad(selectedPlayer.value)
 }
 
 const relevantButtons = computed(() => {
@@ -236,12 +278,16 @@ const relevantButtons = computed(() => {
 const platformName = computed(() => (props.platform ? getPlatform(props.platform).displayName : null))
 
 function startListen(btn) {
-  listening.value = btn
   gpListening.value = null
+  listening.value = btn
 }
+
 function startGpListen(btn) {
-  gpListening.value = btn
   listening.value = null
+  // Snapshot already-held buttons so pressing A (button 0) via gamepad UI nav
+  // does not immediately self-bind button 0 in the same animation frame (C5)!
+  snapshotPhysicalPadButtons()
+  gpListening.value = btn
 }
 
 function onKey(e) {
@@ -249,8 +295,7 @@ function onKey(e) {
     e.preventDefault()
     e.stopPropagation()
     if (listening.value !== null || gpListening.value !== null) {
-      listening.value = null
-      gpListening.value = null
+      cancelListening()
     } else {
       emit('close')
     }
@@ -264,9 +309,8 @@ function onKey(e) {
 }
 
 let rafId = null
-const prevPressed = Object.create(null)
 function pollGp() {
-  const rawPads = (navigator.getGamepads?.() || []).filter((p) => p && p.connected !== false)
+  const rawPads = readPhysicalGamepads().filter((p) => p && p.connected !== false)
   connectedPads.value = summarizeConnectedPads(rawPads)
 
   if (gpListening.value) {
@@ -280,12 +324,18 @@ function pollGp() {
       for (let i = 0; i < pad.buttons.length; i++) {
         const key = `${pad.index}:${i}`
         const pressed = Boolean(pad.buttons[i]?.pressed)
+        // Skip Guide / Home (button 16) which is reserved for the menu chord (I5)
+        if (i === 16) {
+          prevPressed[key] = pressed
+          continue
+        }
         if (pressed && !prevPressed[key]) {
-          if (assignedIdx === null) {
+          if (assignedIdx === null && !props.isGuestMode) {
             setPlayerPadIndex?.(selectedPlayer.value, pad.index)
           }
           setGamepad(gpListening.value, i, selectedPlayer.value)
           gpListening.value = null
+          gpCaptureCooldown.value = true
           prevPressed[key] = pressed
           break outer
         }
@@ -293,10 +343,16 @@ function pollGp() {
       }
     }
   } else {
+    let anyPressed = false
     for (const pad of rawPads) {
       for (let i = 0; i < pad.buttons.length; i++) {
-        prevPressed[`${pad.index}:${i}`] = Boolean(pad.buttons[i]?.pressed)
+        const pressed = Boolean(pad.buttons[i]?.pressed)
+        if (pressed) anyPressed = true
+        prevPressed[`${pad.index}:${i}`] = pressed
       }
+    }
+    if (gpCaptureCooldown.value && !anyPressed) {
+      gpCaptureCooldown.value = false
     }
   }
   rafId = requestAnimationFrame(pollGp)
@@ -309,6 +365,7 @@ function gamepadLabel(btn) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey, true)
+  snapshotPhysicalPadButtons()
   rafId = requestAnimationFrame(pollGp)
 })
 onBeforeUnmount(() => {

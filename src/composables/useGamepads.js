@@ -1,5 +1,6 @@
 import { ref, unref, onMounted, onBeforeUnmount } from 'vue'
 import { DEFAULT_GAMEPAD, useInputMapping } from './useInputMapping.js'
+import { readPhysicalGamepads } from '../utils/physicalGamepads.js'
 
 const STICK_ENGAGE = 0.45
 const STICK_RELEASE = 0.30
@@ -29,7 +30,7 @@ function resolveOption(option) {
 }
 
 export function createGamepadPoller({
-  getPads = () => navigator.getGamepads?.() || [],
+  getPads = () => readPhysicalGamepads(),
   getGamepadMap = () => DEFAULT_GAMEPAD,
   getMode = () => 'native',
   getGuestPadIndex = () => null,
@@ -116,7 +117,7 @@ export function createGamepadPoller({
     const gpMap = getGamepadMap() || DEFAULT_GAMEPAD
     const nextPressed = new Set()
     for (const [btnName, btnIdx] of Object.entries(gpMap)) {
-      if (typeof btnIdx === 'number' && guestPad.buttons?.[btnIdx]?.pressed) {
+      if (Number.isInteger(btnIdx) && btnIdx >= 0 && guestPad.buttons?.[btnIdx]?.pressed) {
         nextPressed.add(btnName)
       }
     }
@@ -150,8 +151,7 @@ export function createGamepadPoller({
 export function useConnectedGamepads() {
   const pads = ref([])
   function refresh() {
-    if (typeof navigator === 'undefined') return
-    pads.value = summarizeConnectedPads(navigator.getGamepads?.() || [])
+    pads.value = summarizeConnectedPads(readPhysicalGamepads())
   }
   onMounted(() => {
     refresh()
@@ -183,7 +183,7 @@ export function useGamepads({
 } = {}) {
   const { mapping } = useInputMapping()
   const poller = createGamepadPoller({
-    getPads: () => (typeof navigator !== 'undefined' ? navigator.getGamepads?.() || [] : []),
+    getPads: () => readPhysicalGamepads(),
     getGamepadMap: () => mapping.value?.players?.[1]?.gamepad || mapping.value?.gamepad || DEFAULT_GAMEPAD,
     getMode: () => resolveOption(mode),
     getGuestPadIndex: () => resolveOption(guestPadIndex),

@@ -114,14 +114,28 @@ async function onLogout() {
 
 function closeMenu() { menuOpen.value = false }
 
+function onKeyDown(e) {
+  if (e.key === 'Escape' && menuOpen.value) {
+    e.preventDefault()
+    menuOpen.value = false
+  }
+}
+
 function onMenuToggle(e) {
   e?.stopPropagation()
   menuOpen.value = !menuOpen.value
   if (menuOpen.value) refreshCacheStats()
 }
 
-onMounted(() => { document.addEventListener('click', closeMenu); refreshCacheStats() })
-onBeforeUnmount(() => document.removeEventListener('click', closeMenu))
+onMounted(() => {
+  document.addEventListener('click', closeMenu)
+  document.addEventListener('keydown', onKeyDown)
+  refreshCacheStats()
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('click', closeMenu)
+  document.removeEventListener('keydown', onKeyDown)
+})
 </script>
 
 <style scoped>

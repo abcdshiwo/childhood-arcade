@@ -1,17 +1,20 @@
+// Note: `.room-panel` is intentionally NOT in OVERLAY_SELECTORS because RoomPanel
+// is a non-modal side drawer during active Netplay gameplay (C1).
 const OVERLAY_SELECTORS = [
   '.is-panel',
   '.dialog[role="dialog"]',
   '[data-testid="control-popover"]',
   '[data-testid="save-drawer"]',
-  '.room-panel',
+  '.ver-menu',
+  '.app-header .menu',
 ]
 
 const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not(:disabled)',
-  'input:not(:disabled):not([type="hidden"])',
-  'select:not(:disabled)',
-  'textarea:not(:disabled)',
+  'a[href]:not([tabindex="-1"])',
+  'button:not(:disabled):not([tabindex="-1"])',
+  'input:not(:disabled):not([type="hidden"]):not([tabindex="-1"])',
+  'select:not(:disabled):not([tabindex="-1"])',
+  'textarea:not(:disabled):not([tabindex="-1"])',
   '[tabindex="0"]',
 ].join(', ')
 
@@ -23,8 +26,11 @@ export function resolveUiNavScope(documentRef, isFullscreenPlayerRoute = false) 
   for (const selector of OVERLAY_SELECTORS) {
     const overlay = documentRef.querySelector(selector)
     if (overlay) {
-      // Suspend UI nav while InputSettings is actively listening for a button/key rebind
-      if (typeof overlay.querySelector === 'function' && overlay.querySelector('.is-slot.listening')) {
+      // Suspend UI nav while InputSettings is actively listening or cooling down after capture
+      const gpListeningAttr = overlay.getAttribute?.('data-gp-listening') === '1'
+      const slotListening =
+        typeof overlay.querySelector === 'function' && Boolean(overlay.querySelector('.is-slot.listening'))
+      if (gpListeningAttr || slotListening) {
         return { active: false, container: overlay, isOverlay: true }
       }
       return { active: true, container: overlay, isOverlay: true }
@@ -48,6 +54,12 @@ export function collectFocusableCandidates(container) {
   const out = []
   for (const el of nodes) {
     if (el.getAttribute?.('aria-hidden') === 'true') continue
+    if (el.closest?.('[aria-hidden="true"], [inert]')) continue
+    if (typeof getComputedStyle === 'function' && typeof Node !== 'undefined' && el instanceof Node) {
+      try {
+        if (getComputedStyle(el)?.visibility === 'hidden') continue
+      } catch {}
+    }
     const rect = el.getBoundingClientRect?.()
     if (!rect || !(rect.width > 0) || !(rect.height > 0)) continue
     out.push({ element: el, rect })
@@ -75,22 +87,26 @@ export function pickNextSpatialTarget(candidates, currentRect, direction) {
 
     if (direction === 'right') {
       if (cx <= curCx + 2) continue
-      primary = Math.max(0, rect.left - currentRect.right) || (cx - curCx)
+      const gap = rect.left - currentRect.right
+      primary = gap >= 0 ? gap : (cx - curCx)
       const overlap = Math.min(rect.bottom, currentRect.bottom) - Math.max(rect.top, currentRect.top)
       ortho = Math.abs(cy - curCy) * (overlap > 4 ? 0.35 : 1)
     } else if (direction === 'left') {
       if (cx >= curCx - 2) continue
-      primary = Math.max(0, currentRect.left - rect.right) || (curCx - cx)
+      const gap = currentRect.left - rect.right
+      primary = gap >= 0 ? gap : (curCx - cx)
       const overlap = Math.min(rect.bottom, currentRect.bottom) - Math.max(rect.top, currentRect.top)
       ortho = Math.abs(cy - curCy) * (overlap > 4 ? 0.35 : 1)
     } else if (direction === 'down') {
       if (cy <= curCy + 2) continue
-      primary = Math.max(0, rect.top - currentRect.bottom) || (cy - curCy)
+      const gap = rect.top - currentRect.bottom
+      primary = gap >= 0 ? gap : (cy - curCy)
       const overlap = Math.min(rect.right, currentRect.right) - Math.max(rect.left, currentRect.left)
       ortho = Math.abs(cx - curCx) * (overlap > 4 ? 0.35 : 1)
     } else if (direction === 'up') {
       if (cy >= curCy - 2) continue
-      primary = Math.max(0, currentRect.top - rect.bottom) || (curCy - cy)
+      const gap = currentRect.top - rect.bottom
+      primary = gap >= 0 ? gap : (curCy - cy)
       const overlap = Math.min(rect.right, currentRect.right) - Math.max(rect.left, currentRect.left)
       ortho = Math.abs(cx - curCx) * (overlap > 4 ? 0.35 : 1)
     } else {

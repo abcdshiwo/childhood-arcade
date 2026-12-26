@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import { DEFAULT_GAMEPAD } from '../src/composables/useInputMapping.js'
 import { createGamepadPoller, formatGamepadLabel } from '../src/composables/useGamepads.js'
+import { readPhysicalGamepads, setNativeGamepadMask } from '../src/utils/physicalGamepads.js'
 
 function makePad(index, { buttons = {}, axes = [0, 0], id = 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 02fd)' } = {}) {
   const btnArray = Array.from({ length: 17 }, (_, i) => ({
@@ -18,6 +19,35 @@ test('formatGamepadLabel strips verbose W3C standard vendor suffix cleanly', () 
     'Xbox Wireless Controller',
   )
   assert.equal(formatGamepadLabel('', 1), '手柄 #2')
+})
+
+test('setNativeGamepadMask feeds idle snapshots to Emscripten navigator.getGamepads while preserving readPhysicalGamepads (C4)', () => {
+  const fakeNav = {
+    getGamepads: () => [makePad(0, { buttons: { 0: true, 12: true }, axes: [0.8, -0.7] })],
+  }
+  const token = Symbol('test-overlay')
+
+  try {
+    setNativeGamepadMask(token, true, fakeNav)
+
+    // Emscripten / RetroArch rwebpad reads navigator.getGamepads() directly -> sees idle pad!
+    const maskedPads = fakeNav.getGamepads()
+    assert.equal(maskedPads.length, 1)
+    assert.equal(maskedPads[0].buttons[0].pressed, false)
+    assert.equal(maskedPads[0].buttons[12].pressed, false)
+    assert.deepEqual(maskedPads[0].axes, [0, 0])
+
+    // UI navigation, menu chord poller, and InputSettings read live physical pads!
+    const livePads = readPhysicalGamepads(fakeNav)
+    assert.equal(livePads[0].buttons[0].pressed, true)
+    assert.equal(livePads[0].buttons[12].pressed, true)
+    assert.deepEqual(livePads[0].axes, [0.8, -0.7])
+  } finally {
+    setNativeGamepadMask(token, false, fakeNav)
+  }
+
+  const restored = fakeNav.getGamepads()
+  assert.equal(restored[0].buttons[0].pressed, true)
 })
 
 test('native mode dispatches zero synthetic retropad button events while latching Guide and L3+R3 menu chords', () => {

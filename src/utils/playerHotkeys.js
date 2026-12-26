@@ -9,17 +9,21 @@ export function resolvePlayerHotkey(
     isGuestMode = false,
     canSave = true,
     player1Keyboard = {},
+    extraKeyboards = [],
   } = {},
 ) {
   if (!event || isEditableEventTarget(event.target)) return null
   if (inputModalOpen) return null
 
   const normalized = normalizeKeyboardKey(event.key, event.code, event.location)
-  const reserved = new Set(
-    Object.values(player1Keyboard || {})
-      .map((k) => normalizeKeyboardKey(k))
-      .filter(Boolean),
-  )
+  const reserved = new Set()
+  for (const kb of [player1Keyboard, ...(Array.isArray(extraKeyboards) ? extraKeyboards : [])]) {
+    if (!kb || typeof kb !== 'object') continue
+    for (const raw of Object.values(kb)) {
+      const k = normalizeKeyboardKey(raw)
+      if (k) reserved.add(k)
+    }
+  }
   if (reserved.has(normalized)) return null
 
   const key = event.key || ''

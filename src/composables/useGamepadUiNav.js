@@ -4,6 +4,8 @@ import {
   pickNextSpatialTarget,
   resolveUiNavScope,
 } from '../utils/spatialNav.js'
+import { readPhysicalGamepads } from '../utils/physicalGamepads.js'
+import { isEditableEventTarget } from '../utils/editableTarget.js'
 
 const NAV_AXIS_THRESHOLD = 0.52
 const INITIAL_REPEAT_DELAY_MS = 320
@@ -28,6 +30,32 @@ function readPadDirection(pad) {
   return null
 }
 
+function cycleSelectElement(selectEl) {
+  const options = Array.from(selectEl.options || [])
+  const enabledIndices = options
+    .map((opt, idx) => (opt.disabled ? -1 : idx))
+    .filter((idx) => idx >= 0)
+  if (enabledIndices.length === 0) return
+  const pos = enabledIndices.indexOf(selectEl.selectedIndex)
+  const nextIdx = enabledIndices[(pos + 1) % enabledIndices.length]
+  selectEl.selectedIndex = nextIdx
+  selectEl.value = options[nextIdx].value
+  selectEl.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function stepRangeElement(rangeEl, direction) {
+  const min = rangeEl.min !== '' ? Number(rangeEl.min) : 0
+  const max = rangeEl.max !== '' ? Number(rangeEl.max) : 100
+  const rawStep = Number(rangeEl.step) || 1
+  const delta = Math.max(rawStep, Math.round((max - min) / 20) || 1)
+  const current = Number(rangeEl.value || 0)
+  const next = Math.min(max, Math.max(min, current + (direction === 'right' ? delta : -delta)))
+  if (next === current) return
+  rangeEl.value = String(next)
+  rangeEl.dispatchEvent(new Event('input', { bubbles: true }))
+  rangeEl.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
 export function useGamepadUiNav({ route, router } = {}) {
   let rafId = null
   let activeDirection = null
@@ -47,6 +75,19 @@ export function useGamepadUiNav({ route, router } = {}) {
 
     const activeEl = document.activeElement
     const currentItem = candidates.find((c) => c.element === activeEl) || null
+
+    // Allow Left/Right D-Pad or stick to adjust focused range sliders (e.g. volume)
+    if (
+      currentItem &&
+      activeEl?.tagName === 'INPUT' &&
+      activeEl.type === 'range' &&
+      (direction === 'left' || direction === 'right')
+    ) {
+      markGamepadVisualMode(true)
+      stepRangeElement(activeEl, direction)
+      return
+    }
+
     const nextEl = currentItem
       ? pickNextSpatialTarget(
           candidates.filter((c) => c.element !== activeEl),
@@ -78,23 +119,40 @@ export function useGamepadUiNav({ route, router } = {}) {
       } catch {}
       return
     }
+
+    if (activeEl?.tagName === 'SELECT') {
+      cycleSelectElement(activeEl)
+      return
+    }
+
     try {
       activeEl.click?.()
     } catch {}
   }
 
-  function triggerBack(isOverlay) {
+  function triggerBack(scope) {
     markGamepadVisualMode(true)
-    if (isOverlay) {
-      const target = document.activeElement || document
-      target.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Escape',
-          code: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
+    const activeEl = document.activeElement
+    if (activeEl && isEditableEventTarget(activeEl)) {
+      try { activeEl.blur?.() } catch {}
+      return
+    }
+
+    if (scope.isOverlay) {
+      const target = activeEl || scope.container || document
+      const ev = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      const notCancelled = target.dispatchEvent(ev)
+      if (notCancelled && scope.container?.isConnected) {
+        const closeBtn = scope.container.querySelector?.(
+          '[aria-label="关闭"], .is-close, .sd-close',
+        )
+        closeBtn?.click?.()
+      }
       return
     }
     if (route?.path && route.path !== '/') {
@@ -103,9 +161,7 @@ export function useGamepadUiNav({ route, router } = {}) {
   }
 
   function poll(now = performance.now()) {
-    const pads = Array.from(navigator.getGamepads?.() || []).filter(
-      (p) => p && p.connected !== false,
-    )
+    const pads = readPhysicalGamepads().filter((p) => p && p.connected !== false)
     if (pads.length === 0) {
       rafId = null
       activeDirection = null
@@ -114,23 +170,24 @@ export function useGamepadUiNav({ route, router } = {}) {
       return
     }
 
-    const isFullscreenPlayer = Boolean(route?.meta?.fullscreen)
-    const scope = resolveUiNavScope(document, isFullscreenPlayer)
-
-    if (!scope.active || !scope.container) {
-      // Keep tracking button states so closing an overlay or returning from gameplay
-      // does not fire a stale held-button edge!
-      prevConfirm = pads.some((p) => Boolean(p.buttons?.[0]?.pressed))
-      prevBack = pads.some((p) => Boolean(p.buttons?.[1]?.pressed))
-      activeDirection = null
-      rafId = requestAnimationFrame(poll)
-      return
-    }
-
     let dir = null
     for (const pad of pads) {
       dir = readPadDirection(pad)
       if (dir) break
+    }
+
+    const isFullscreenPlayer = Boolean(route?.meta?.fullscreen)
+    const scope = resolveUiNavScope(document, isFullscreenPlayer)
+
+    if (!scope.active || !scope.container) {
+      // Latch held buttons AND deflected stick across scope transitions (e.g. L3+R3
+      // opening ControlPopover or gp capture completing) so no stale edge fires!
+      prevConfirm = pads.some((p) => Boolean(p.buttons?.[0]?.pressed))
+      prevBack = pads.some((p) => Boolean(p.buttons?.[1]?.pressed))
+      activeDirection = dir
+      nextRepeatAt = dir ? now + INITIAL_REPEAT_DELAY_MS : 0
+      rafId = requestAnimationFrame(poll)
+      return
     }
 
     if (!dir) {
@@ -153,7 +210,7 @@ export function useGamepadUiNav({ route, router } = {}) {
 
     const backPressed = pads.some((p) => Boolean(p.buttons?.[1]?.pressed))
     if (backPressed && !prevBack) {
-      triggerBack(scope.isOverlay)
+      triggerBack(scope)
     }
     prevBack = backPressed
 

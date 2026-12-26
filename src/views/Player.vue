@@ -207,8 +207,9 @@
     <InputSettings
       v-if="showInput"
       :platform="romMeta?.platform"
-      :is-guest-mode="Boolean(isGuestMode)"
+      :is-guest-mode="Boolean(isRoomMode && !isHostMode)"
       :can-hot-apply="booted && !isGuestMode && !applyingInput"
+      :applied-snapshot="appliedInputSnapshot"
       @close="showInput = false; refocusEmulatorCanvas()"
       @apply-now="onHotApplyInput"
     />
@@ -231,13 +232,14 @@ import {
 import { coreDisplayName } from '../constants/cores.js'
 import {
   useInputMapping,
-  DEFAULT_PLAYER2_KEYBOARD,
   UNASSIGNED_JOYPAD_INDEX,
   buildPlayer2KeyMap,
   buildPlayer2RetroarchConfig,
   keyboardEventInit,
   normalizeKeyboardKey,
+  resolveEffectiveLocalPlayerKeyMaps,
 } from '../composables/useInputMapping.js'
+import { setNativeGamepadMask } from '../utils/physicalGamepads.js'
 import { useAuth } from '../composables/useAuth.js'
 import { useRoomSignal } from '../composables/useRoomSignal.js'
 import { useWebRTC } from '../composables/useWebRTC.js'
@@ -258,12 +260,13 @@ const { retroarchConfig: inputCfg, mapping } = useInputMapping()
 const { isAuthed, loading: authLoading } = useAuth()
 const player1KeyMap = shallowRef({ ...(mapping.value?.players?.[1]?.keyboard || mapping.value?.keyboard || {}) })
 const player2KeyMap = shallowRef(buildPlayer2KeyMap(player1KeyMap.value))
-const localPlayerKeyMaps = shallowRef({
-  1: player1KeyMap.value,
-  2: { ...(mapping.value?.players?.[2]?.keyboard || DEFAULT_PLAYER2_KEYBOARD) },
-  3: { ...(mapping.value?.players?.[3]?.keyboard || {}) },
-  4: { ...(mapping.value?.players?.[4]?.keyboard || {}) },
-})
+const localPlayerKeyMaps = shallowRef(
+  resolveEffectiveLocalPlayerKeyMaps(
+    mapping.value?.players || { 1: { keyboard: player1KeyMap.value } },
+  ),
+)
+const appliedInputSnapshot = ref(JSON.stringify(mapping.value || {}))
+const gamepadOverlayMaskToken = Symbol('player-overlay-mask')
 
 // -- State --
 const playerRef = ref(null)
@@ -499,12 +502,10 @@ function freezeBootMappings() {
   const players = mapping.value?.players
   player1KeyMap.value = { ...(players?.[1]?.keyboard || mapping.value?.keyboard || {}) }
   player2KeyMap.value = buildPlayer2KeyMap(player1KeyMap.value)
-  localPlayerKeyMaps.value = {
-    1: player1KeyMap.value,
-    2: { ...(players?.[2]?.keyboard || DEFAULT_PLAYER2_KEYBOARD) },
-    3: { ...(players?.[3]?.keyboard || {}) },
-    4: { ...(players?.[4]?.keyboard || {}) },
-  }
+  localPlayerKeyMaps.value = resolveEffectiveLocalPlayerKeyMaps(
+    players || { 1: { keyboard: player1KeyMap.value } },
+  )
+  appliedInputSnapshot.value = JSON.stringify(mapping.value || {})
 }
 
 watch(emulatorReady, (ready, wasReady) => {
@@ -771,6 +772,16 @@ function offerLegacySaveImport() {
 }
 
 function refocusEmulatorCanvas() {
+  const overlayStillOpen = Boolean(
+    showControls.value || showSaves.value || showInput.value || versionMenuOpen.value,
+  )
+  if (
+    overlayStillOpen &&
+    typeof document !== 'undefined' &&
+    document.documentElement?.dataset?.gamepadNav === '1'
+  ) {
+    return
+  }
   const active = typeof document !== 'undefined' ? document.activeElement : null
   if (active && !isEditableEventTarget(active)) {
     try { active.blur?.() } catch {}
@@ -997,6 +1008,7 @@ async function onHotApplyInput() {
   showInput.value = false
   if (!booted.value || isGuestMode.value || applyingInput.value) return
   applyingInput.value = true
+  releaseMappedPulses()
   showToast('正在应用新键位…')
   try {
     const sramBytes = portalRef.value?.extractSram?.()
@@ -1023,6 +1035,7 @@ async function onHotApplyInput() {
     showToast('新键位已立即生效')
   } catch (err) {
     console.warn('[input] hot apply failed', err)
+    if (!portalRef.value?.canvas) booted.value = false
     showToast('热重载键位失败，重新进入游戏后生效')
   } finally {
     applyingInput.value = false
@@ -1087,21 +1100,25 @@ function onKeyDown(e) {
   if (e.key === 'Escape') {
     if (showInput.value) return
     if (versionMenuOpen.value) {
+      e.preventDefault()
       versionMenuOpen.value = false
       refocusEmulatorCanvas()
       return
     }
     if (showControls.value) {
+      e.preventDefault()
       showControls.value = false
       refocusEmulatorCanvas()
       return
     }
     if (showSaves.value) {
+      e.preventDefault()
       showSaves.value = false
       refocusEmulatorCanvas()
       return
     }
     if (showRoom.value) {
+      e.preventDefault()
       showRoom.value = false
       refocusEmulatorCanvas()
       return
@@ -1111,12 +1128,21 @@ function onKeyDown(e) {
     return
   }
 
+  const soloExtraKeyboards = isRoomMode
+    ? []
+    : [
+        localPlayerKeyMaps.value?.[2],
+        localPlayerKeyMaps.value?.[3],
+        localPlayerKeyMaps.value?.[4],
+      ]
+
   const hk = resolvePlayerHotkey(e, {
     inputModalOpen: showInput.value,
     isRoomMode,
     isGuestMode: Boolean(isGuestMode.value),
     canSave: canUseSaves.value,
     player1Keyboard: player1KeyMap.value,
+    extraKeyboards: soloExtraKeyboards,
   })
   if (!hk) return
   if (hk.preventDefault) e.preventDefault()
@@ -1130,12 +1156,20 @@ function onKeyDown(e) {
 }
 
 function onKeyUp(e) {
+  const soloExtraKeyboards = isRoomMode
+    ? []
+    : [
+        localPlayerKeyMaps.value?.[2],
+        localPlayerKeyMaps.value?.[3],
+        localPlayerKeyMaps.value?.[4],
+      ]
   const hk = resolvePlayerHotkey(e, {
     inputModalOpen: showInput.value,
     isRoomMode,
     isGuestMode: Boolean(isGuestMode.value),
     canSave: canUseSaves.value,
     player1Keyboard: player1KeyMap.value,
+    extraKeyboards: soloExtraKeyboards,
   })
   if (!hk) return
   if (hk.preventDefault) e.preventDefault()
@@ -1479,18 +1513,34 @@ function guestButtonInterceptor(action, button) {
   return true
 }
 
-const anyOverlayOpen = computed(() => Boolean(
-  showInput.value || showControls.value || showSaves.value || showRoom.value,
+// RoomPanel (`showRoom`) is intentionally excluded: it auto-opens on Netplay
+// room welcome as a non-modal side panel and must never pause guest gamepads
+// or mask host controller input (C1).
+const blockingOverlayOpen = computed(() => Boolean(
+  showInput.value || showControls.value || showSaves.value || versionMenuOpen.value,
 ))
 
+watch(
+  blockingOverlayOpen,
+  (open) => {
+    setNativeGamepadMask(gamepadOverlayMaskToken, open)
+  },
+  { immediate: true },
+)
+
 const gamepadMode = computed(() => {
-  if (anyOverlayOpen.value) return 'paused'
+  if (blockingOverlayOpen.value) return 'paused'
   return isGuestMode.value ? 'guest' : 'native'
 })
 
 function onGamepadMenuChord() {
   if (showInput.value) {
     showInput.value = false
+    refocusEmulatorCanvas()
+    return
+  }
+  if (versionMenuOpen.value) {
+    versionMenuOpen.value = false
     refocusEmulatorCanvas()
     return
   }
@@ -1565,6 +1615,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  setNativeGamepadMask(gamepadOverlayMaskToken, false)
   onPageHide()
   try { unregisterRouterGuard?.() } catch {}
   unregisterRouterGuard = null

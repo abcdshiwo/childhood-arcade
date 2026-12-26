@@ -78,13 +78,14 @@ test('player 2 room controls use browser-supported isolated numpad keys', () => 
     up: 'keypad8', down: 'keypad2', left: 'keypad4', right: 'keypad6',
     a: 'keypad1', b: 'keypad3', x: 'keypad7', y: 'keypad9',
     l: 'keypad0', r: 'keypad5', start: 'multiply', select: 'divide',
+    l2: 'add', r2: 'subtract',
   })
   assert.equal(new Set(Object.values(P2_KEY_MAP)).size, Object.keys(P2_KEY_MAP).length)
 
   const config = buildPlayer2RetroarchConfig()
   for (const [button, key] of Object.entries(P2_KEY_MAP)) {
     assert.equal(config[`input_player2_${button}`], key)
-    assert.match(keyboardEventInit(key).code, /^(Numpad[0-9]|NumpadMultiply|NumpadDivide)$/)
+    assert.match(keyboardEventInit(key).code, /^(Numpad[0-9]|NumpadMultiply|NumpadDivide|NumpadAdd|NumpadSubtract)$/)
   }
 })
 
@@ -111,13 +112,13 @@ test('player 2 room controls avoid every customized player 1 key', () => {
   const player2Map = buildPlayer2KeyMap(player1Keyboard)
   const player1Keys = new Set(Object.values(player1Keyboard))
 
-  assert.equal(Object.keys(player2Map).length, 12)
-  assert.equal(new Set(Object.values(player2Map)).size, 12)
+  assert.equal(Object.keys(player2Map).length, 14)
+  assert.equal(new Set(Object.values(player2Map)).size, 14)
   for (const key of Object.values(player2Map)) {
     assert.equal(player1Keys.has(key), false)
     assert.match(
       keyboardEventInit(key).code,
-      /^(Numpad[0-9]|NumpadMultiply|NumpadDivide|NumpadAdd|NumpadSubtract|Digit[0-9]|F1[3-5])$/,
+      /^(Numpad[0-9]|NumpadMultiply|NumpadDivide|NumpadAdd|NumpadSubtract|NumpadEnter|NumpadDecimal|Digit[0-9]|F1[3-5])$/,
     )
   }
 
