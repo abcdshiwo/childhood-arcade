@@ -410,7 +410,7 @@ test('capture request requires explicit remote identity and emits legacy SCP mod
     jumpPort: 59222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
-    outputRoot: 'E:\\Project\\webemu\\production-capture',
+    outputRoot: join(tmpdir(), 'arcade-production-capture'),
   })
   const command = buildCaptureCommand(request)
   assert.deepEqual(command.slice(0, 6), ['scp.exe', '-O', '-J', 'root@43.159.2.240:59222', '-P', '59222'])
@@ -460,7 +460,7 @@ test('capture rejects remote shell globbing and validates remotePath overrides',
     jumpPort: 59222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
-    outputRoot: 'E:\\Project\\webemu\\capture-evidence',
+    outputRoot: join(tmpdir(), 'arcade-capture-evidence'),
   })
   assert.throws(
     () => validateCaptureRequest({ ...request, remoteFiles: ['/srv/childhood-arcade/shared/data/*.zip'] }),
@@ -521,7 +521,7 @@ test('apply rejects a remote file without a complete expected fingerprint', () =
     jumpPort: 59222,
     remoteDb: '/srv/childhood-arcade/shared/data/app.db',
     remoteDataRoot: '/srv/childhood-arcade/shared/data',
-    outputRoot: 'E:\\Project\\webemu\\capture-evidence',
+    outputRoot: join(tmpdir(), 'arcade-capture-evidence'),
     remoteFiles: [{
       remotePath: '/srv/childhood-arcade/shared/data/roms/unfingerprinted.zip',
       relativePath: 'roms/unfingerprinted.zip',
